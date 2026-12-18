@@ -18,6 +18,13 @@ static volatile uint32_t *uart_base;
 
 #define UART_REG(off)	(uart_base[(off) / 4])
 
+/* The BCM2835 needs a barrier when switching between peripherals. */
+static inline void
+dmb(void)
+{
+	__asm__ volatile("mcr p15, 0, %0, c7, c10, 5" :: "r"(0) : "memory");
+}
+
 void
 pe_arm_set_uart_base(uintptr_t vaddr)
 {
@@ -38,15 +45,22 @@ serial_putc(char c)
 {
 	if (uart_base == 0)
 		return;
+	dmb();
 	while (UART_REG(PL011_FR) & PL011_FR_TXFF)
 		;
 	UART_REG(PL011_DR) = (uint32_t)(unsigned char)c;
+	dmb();
 }
 
 int
 serial_getc(void)
 {
-	if (uart_base == 0 || (UART_REG(PL011_FR) & PL011_FR_RXFE))
+	int c = -1;
+	if (uart_base == 0)
 		return -1;
-	return (int)(UART_REG(PL011_DR) & 0xff);
+	dmb();
+	if (!(UART_REG(PL011_FR) & PL011_FR_RXFE))
+		c = (int)(UART_REG(PL011_DR) & 0xff);
+	dmb();
+	return c;
 }

@@ -37,8 +37,15 @@
 
 /* GPIO (offsets) */
 #define GPIO_GPFSEL1		0x04
+#define GPIO_GPFSEL3		0x0C
+#define GPIO_GPFSEL4		0x10
+#define GPIO_GPSET1		0x20
+#define GPIO_GPCLR1		0x2C
 #define GPIO_GPPUD		0x94
 #define GPIO_GPPUDCLK0		0x98
+
+/* Green ACT LED on the Pi Zero / Zero W: GPIO 47, lit when driven low. */
+#define BCM2835_ACT_LED_GPIO	47
 
 /* VideoCore mailbox (offsets) */
 #define MBOX_READ		0x00

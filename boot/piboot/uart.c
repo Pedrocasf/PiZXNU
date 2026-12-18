@@ -13,7 +13,19 @@ static void delay(int n)
 
 void uart_init(void)
 {
+	/* The firmware may still be sending; let it finish before reprogramming. */
+	while (mmio_read(UART(PL011_FR)) & PL011_FR_BUSY)
+		;
 	mmio_write(UART(PL011_CR), 0);
+
+	/*
+	 * On the Zero W the firmware routes the PL011 to the Bluetooth chip on
+	 * GPIO 32/33 (ALT3). Without a Linux device tree, dtoverlay=disable-bt
+	 * does nothing, so release those pins here (inputs) and use GPIO 14/15.
+	 */
+	uint32_t sel3 = mmio_read(GPIO(GPIO_GPFSEL3));
+	sel3 &= ~((7u << 6) | (7u << 9));
+	mmio_write(GPIO(GPIO_GPFSEL3), sel3);
 
 	/* GPIO14/15 to ALT0 (TXD0/RXD0), pulls off. */
 	uint32_t sel = mmio_read(GPIO(GPIO_GPFSEL1));

@@ -14,11 +14,14 @@
 #include <pexpert/arm/bcm2835.h>
 #include <arm/early_io.h>
 
-void arm_init(boot_args *args);
+void arm_init(boot_args *args) __attribute__((noreturn));
 
 extern void pe_arm_set_uart_base(uintptr_t vaddr);
 extern int  serial_init(void);
 extern void serial_putc(char c);
+extern void pe_arm_set_periph_base(uintptr_t vaddr);
+extern void pe_arm_led_set(int on);
+extern void pe_arm_delay_us(uint32_t us);
 
 /*
  * Tiny formatted output for the bring-up console, until osfmk's printf and
@@ -134,6 +137,7 @@ read_sctlr(void)
 void
 arm_init(boot_args *args)
 {
+	pe_arm_set_periph_base(ARM_EARLY_IO_VIRT);
 	pe_arm_set_uart_base(ARM_EARLY_IO_P2V(BCM2835_UART0_BASE));
 	serial_init();
 
@@ -152,4 +156,13 @@ arm_init(boot_args *args)
 	dt_dump_node((const uint8_t *)args->deviceTreeP, 1);
 
 	early_puts("Early boot done; stopping here until osfmk/arm can start Mach.\n");
+	early_puts("Heartbeat: ACT LED blinks at 1 Hz.\n");
+
+	/* 1 Hz heartbeat on the ACT LED: the kernel is alive with the MMU on. */
+	for (;;) {
+		pe_arm_led_set(1);
+		pe_arm_delay_us(500000);
+		pe_arm_led_set(0);
+		pe_arm_delay_us(500000);
+	}
 }

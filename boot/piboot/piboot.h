@@ -14,8 +14,25 @@
 /* Where the kernel's RAM window starts; virtBase (0xC0000000) maps here. */
 #define KERNEL_PHYS_BASE	0x01000000u
 
-static inline uint32_t mmio_read(uint32_t addr) { return *(volatile uint32_t *)addr; }
-static inline void mmio_write(uint32_t addr, uint32_t v) { *(volatile uint32_t *)addr = v; }
+/*
+ * The BCM2835 can return peripheral reads out of order across different
+ * peripherals; its datasheet asks for a barrier around each switch. PiBoot
+ * is not hot, so every access gets one.
+ */
+static inline void dmb(void) { __asm__ volatile("mcr p15, 0, %0, c7, c10, 5" :: "r"(0) : "memory"); }
+static inline uint32_t mmio_read(uint32_t addr)
+{
+	dmb();
+	uint32_t v = *(volatile uint32_t *)addr;
+	dmb();
+	return v;
+}
+static inline void mmio_write(uint32_t addr, uint32_t v)
+{
+	dmb();
+	*(volatile uint32_t *)addr = v;
+	dmb();
+}
 
 /* lib.c */
 void *memcpy(void *dst, const void *src, size_t n);
@@ -29,6 +46,12 @@ void panic(const char *fmt, ...) __attribute__((noreturn));
 /* uart.c */
 void uart_init(void);
 void uart_putc(char c);
+
+/* led.c: ACT LED status and system-timer delays */
+void led_init(void);
+void led_set(int on);
+void delay_us(uint32_t us);
+void led_blink_forever(uint32_t on_us, uint32_t off_us) __attribute__((noreturn));
 
 /* mbox.c */
 int mbox_get_arm_memory(uint32_t *base, uint32_t *size);

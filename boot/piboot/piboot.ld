@@ -13,6 +13,7 @@ SECTIONS
 	. = ALIGN(4096);
 	.kernel : { KEEP(*(.kernel)) }
 	. = ALIGN(16);
+	__image_end = .;
 	__bss_start = .;
 	.bss (NOLOAD) : { *(.bss .bss.* COMMON) }
 	. = ALIGN(16);
@@ -22,4 +23,6 @@ SECTIONS
 	/DISCARD/ : { *(.ARM.exidx*) *(.comment) }
 }
 
+/* start.S relocates through a scratch copy at 8 MB. */
+ASSERT(__image_end - 0x8000 <= 0x00800000 - 0x10000, "PiBoot image too large to relocate through 8 MB")
 ASSERT(__stack_top <= KERNEL_PHYS_BASE, "PiBoot and its payload overlap the kernel's RAM window")

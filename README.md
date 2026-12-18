@@ -14,8 +14,9 @@ iOS 4.2.1 on the board.
 ```sh
 tools/build-toolchain.sh        # cctools/ld64, MIG, XNU host tools, QEMU, into tools/prefix
 make early                      # PiBoot + early ARM kernel
-make qemu                       # boot it on QEMU's raspi0, serial on stdio
+make test                       # boot it headless on QEMU's raspi0 and check the output
+make qemu                       # boot it interactively, serial on stdio (Ctrl-A X quits)
+make sdcard                     # build/sdcard/: firmware + kernel.img for a real Pi Zero
 ```
 
-On real hardware, copy `build/kernel.img` to the SD card's boot partition next
-to the Pi firmware, along with `boot/config.txt`.
+For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md).

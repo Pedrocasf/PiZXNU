@@ -3,6 +3,7 @@
 #   make early   PiBoot + the early-boot ARM kernel -> build/kernel.img, build/piboot.elf
 #   make qemu    boot build/piboot.elf on QEMU's raspi0 (serial on stdio; Ctrl-A X quits)
 #   make test    boot it headless and check the serial log (boot/qemu-smoke.sh)
+#   make sdcard  build/sdcard/: everything for the FAT boot partition of a real Pi Zero
 #
 # The early kernel is built straight from its xnu sources here, until the XNU
 # build system can produce mach_kernel for ARM (phase 2 in docs/PORTING.md).
@@ -23,7 +24,7 @@ KLDFLAGS := -arch armv6 -static -e __start -pagezero_size 0 -image_base 0xC00010
             -sectalign __TEXT __text 0x1000 -dead_strip -no_uuid
 
 EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
-                     $(XNU)/pexpert/arm/pe_serial.c
+                     $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c
 EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
 
 # PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.
@@ -34,7 +35,14 @@ PIBOOT_OBJS := $(patsubst boot/piboot/%,$(BUILD)/piboot/%.o,$(PIBOOT_SRCS))
 
 QEMU     := $(TOOLS)/qemu-system-arm
 
-.PHONY: all early qemu test clean
+# Raspberry Pi GPU firmware for the SD card. Broadcom's licence allows
+# redistribution with LICENCE.broadcom, which goes on the card too.
+FW_TAG   := 1.20260915
+FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boot
+FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
+FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
+
+.PHONY: all early qemu test sdcard clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -50,7 +58,7 @@ $(BUILD)/mach_kernel.early: $(EARLY_KERNEL_OBJS)
 	$(KLD) $(KLDFLAGS) -o $@ $^ 2>&1 | grep -v 'directory not found for option' || true
 	@test -f $@
 
-$(BUILD)/piboot/%.c.o: boot/piboot/%.c boot/piboot/piboot.h
+$(BUILD)/piboot/%.c.o: boot/piboot/%.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
 	@mkdir -p $(dir $@)
 	$(BCC) $(BCFLAGS) -c $< -o $@
 
@@ -72,6 +80,16 @@ qemu: $(BUILD)/kernel.img
 
 test: $(BUILD)/kernel.img
 	boot/qemu-smoke.sh
+
+$(FW_CACHE)/%:
+	@mkdir -p $(FW_CACHE)
+	curl -fsSL $(FW_URL)/$* -o $@.tmp && mv $@.tmp $@
+
+sdcard: $(BUILD)/kernel.img $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	rm -rf $(BUILD)/sdcard && mkdir -p $(BUILD)/sdcard
+	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
+	   $(BUILD)/kernel.img $(BUILD)/sdcard/
+	@echo "SD card boot files in $(BUILD)/sdcard; see docs/REAL_HARDWARE.md"
 
 clean:
 	rm -rf $(BUILD)

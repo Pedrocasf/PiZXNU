@@ -35,6 +35,8 @@ static const char *atags_cmdline(uint32_t atags)
 void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 {
 	(void)r0;
+	led_init();
+	led_set(1);		/* solid: PiBoot is running */
 	uart_init();
 	printf("\nPiBoot for PiZXNU (BCM2835), machine %x, atags %p\n", machine, atags);
 

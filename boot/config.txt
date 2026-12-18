@@ -1,13 +1,19 @@
 # Raspberry Pi Zero / Zero W firmware settings for PiBoot.
-# Copy to the SD card's FAT boot partition with bootcode.bin, start.elf,
-# fixup.dat and build/kernel.img.
+# 'make sdcard' copies this to build/sdcard/ with the firmware and kernel.img.
+
 kernel=kernel.img
-arm_64bit=0
-# PL011 clock that boot/piboot/uart.c's baud divisor assumes.
+
+# PL011 clock that boot/piboot/uart.c's baud divisor (115200) assumes.
 init_uart_clock=48000000
-# Put the PL011 on GPIO 14/15 instead of Bluetooth (Zero W).
-dtoverlay=disable-bt
-enable_uart=1
-# Pass ATAGS (with cmdline.txt's command line) rather than a Linux DTB.
+
+# Pass ATAGS (carrying cmdline.txt) instead of a Linux device tree. PiBoot
+# builds its own Apple-format tree. Because no Linux tree is loaded,
+# dtoverlay= lines have no effect here; PiBoot moves the PL011 off the
+# Zero W's Bluetooth pins (GPIO 32/33) to GPIO 14/15 itself.
 device_tree=
+
+# 448 MB for the ARM, 64 MB for the VideoCore.
 gpu_mem=64
+
+# Keep the firmware's HDMI output at a safe mode; PiBoot doesn't use it yet.
+disable_overscan=1

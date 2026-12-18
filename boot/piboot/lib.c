@@ -134,6 +134,5 @@ void panic(const char *fmt, ...)
 	vprintf_(fmt, ap);
 	va_end(ap);
 	puts_("\r\n");
-	for (;;)
-		__asm__ volatile("mcr p15, 0, %0, c7, c0, 4" :: "r"(0));
+	led_blink_forever(100000, 100000);	/* fast blink: PiBoot panicked */
 }

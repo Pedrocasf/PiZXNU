@@ -1,0 +1,1 @@
+debug=0x8 serial=3
