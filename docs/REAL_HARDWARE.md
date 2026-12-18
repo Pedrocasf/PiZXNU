@@ -4,6 +4,9 @@ This boots the current bring-up kernel (phase 1): PiBoot loads the Mach-O
 kernel, the kernel turns the MMU on, prints what it was handed, and then
 blinks the green ACT LED forever. No Mach, BSD or iOS code runs yet.
 
+**Status:** verified on a real Pi Zero on 2026-12-18 (1 Hz heartbeat). The
+serial output on real hardware hasn't been checked against the sample below.
+
 ## What you need
 
 - A Pi Zero, Zero W, or Zero WH (BCM2835). **Not** a Zero 2 W.

@@ -90,9 +90,11 @@ when phase 5 starts.
 ## Phases
 
 0. **Toolchain.** Done.
-1. **Early boot.** PiBoot loader, a minimal `__start`, a UART console, all
-   tested on QEMU `raspi0`. The goal is to get a Mach-O kernel running at
-   `0xC0000000` and printing.
+1. **Early boot.** Done. PiBoot loader, a minimal `__start`, a UART console,
+   tested on QEMU `raspi0` (`make test`) and on a real Pi Zero on 2026-12-18:
+   the ACT LED heartbeat confirmed the kernel running at `0xC0000000` with
+   the MMU and caches on. Serial output from the real board hasn't been
+   captured yet.
 2. **Build system.** Make `make TARGET_CONFIGS="development arm bcm2835"` get
    through configuration, header export and MIG; add the `MASTER.arm`,
    `files.arm` and `Makefile.arm` files and the `mach/arm` headers. Then get
