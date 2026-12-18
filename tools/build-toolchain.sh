@@ -2,8 +2,11 @@
 # Builds the host tools PiZXNU needs, all into tools/prefix (nothing system-wide):
 #   cctools + ld64 (cctools-port)   Mach-O as/ld/lipo/otool/nm/strip for arm-apple-darwin10
 #   MIG (bootstrap_cmds)            Mach Interface Generator
+#   xnu host tools                  config, kextsymboltool, setsegname (tools/xnu-setup,
+#                                   from xnu-1699 SETUP), unifdef, tcsh (for doconf)
 #   qemu-system-arm                 raspi0 machine for boot testing
-# Usage: tools/build-toolchain.sh [cctools|mig|qemu|all]   (default: all)
+# relpath and decomment are small scripts kept in tools/host-bin.
+# Usage: tools/build-toolchain.sh [cctools|mig|xnutools|qemu|all]   (default: all)
 set -euo pipefail
 
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
@@ -18,12 +21,16 @@ MIG_REPO=https://github.com/apple-oss-distributions/bootstrap_cmds.git
 MIG_REF="${MIG_REF:-bootstrap_cmds-136}"
 DISPATCH_REPO=https://github.com/swiftlang/swift-corelibs-libdispatch.git
 DISPATCH_REF="${DISPATCH_REF:-swift-6.0.3-RELEASE}"
+UNIFDEF_REPO=https://github.com/fanf2/unifdef.git
+UNIFDEF_REF="${UNIFDEF_REF:-unifdef-2.9}"
+TCSH_REPO=https://github.com/tcsh-org/tcsh.git
+TCSH_REF="${TCSH_REF:-TCSH6_24_16}"
 QEMU_URL="${QEMU_URL:-https://download.qemu.org/qemu-9.2.4.tar.xz}"
 
 mkdir -p "$SRC" "$PREFIX/bin"
 
 fetch_git() { # repo ref dir
-  [ -d "$3/.git" ] || git clone -q --depth 1 --branch "$2" "$1" "$3"
+  [ -d "$3/.git" ] || git -c advice.detachedHead=false clone -q --depth 1 --branch "$2" "$1" "$3"
 }
 
 # ld64 needs Blocks and libdispatch, which Debian does not ship by default.
@@ -83,6 +90,37 @@ build_mig() {
   echo "mig: $PREFIX/bin/mig"
 }
 
+build_xnutools() {
+  local cct="$SRC/cctools-port/cctools" out="$SRC/xnutools" x="$TOOLS/xnu-setup"
+  [ -f "$cct/libstuff/.libs/libstuff.a" ] || build_cctools
+  mkdir -p "$out"
+  local hostflags=(-w -O1 -include "$TOOLS/host-include/linux-compat.h" -I"$TOOLS/host-include")
+  local machoflags=(-fblocks -D__LITTLE_ENDIAN__=1 -DHAVE_BCOPY=1 -DHAVE_BCMP=1 -DHAVE_BZERO=1
+                    -DHAVE_INDEX=1 -DHAVE_RINDEX=1 -I"$cct/include" -I"$cct/include/foreign")
+  local machlibs=("$cct/libmacho/.libs/libmacho.a" "$cct/libstuff/.libs/libstuff.a" -luuid -lstdc++)
+  ( cd "$out"
+    bison -y -d -o parser.c "$x/config/parser.y"
+    flex --header-file=lexer.yy.h -o lexer.yy.c "$x/config/lexer.l"
+    clang "${hostflags[@]}" -I"$x/config" -I. "$x"/config/*.c parser.c lexer.yy.c -o config
+    for t in kextsymboltool setsegname; do
+      clang "${hostflags[@]}" "${machoflags[@]}" "$x/$t/$t.c" -o "$t" "${machlibs[@]}"
+    done )
+  install -m755 "$out/config" "$out/kextsymboltool" "$out/setsegname" "$PREFIX/bin/"
+  install -m755 "$x/config/doconf" "$PREFIX/bin/doconf"
+
+  fetch_git "$UNIFDEF_REPO" "$UNIFDEF_REF" "$SRC/unifdef"
+  make -C "$SRC/unifdef" unifdef >/dev/null
+  install -m755 "$SRC/unifdef/unifdef" "$PREFIX/bin/unifdef"
+
+  if [ ! -x "$PREFIX/bin/tcsh" ]; then
+    fetch_git "$TCSH_REPO" "$TCSH_REF" "$SRC/tcsh"
+    ( cd "$SRC/tcsh" && ./configure --prefix="$PREFIX" >/dev/null && make -j"$JOBS" >/dev/null \
+      && make install >/dev/null )
+  fi
+  ln -sfn tcsh "$PREFIX/bin/csh"
+  echo "xnutools: config kextsymboltool setsegname doconf unifdef tcsh"
+}
+
 build_qemu() {
   local tb="$SRC/$(basename "$QEMU_URL")" dir="$SRC/qemu"
   [ -f "$tb" ] || curl -fsSL "$QEMU_URL" -o "$tb"
@@ -98,7 +136,8 @@ build_qemu() {
 case "${1:-all}" in
   cctools) build_cctools ;;
   mig) build_mig ;;
+  xnutools) build_xnutools ;;
   qemu) build_qemu ;;
-  all) build_cctools; build_mig; build_qemu ;;
-  *) echo "usage: $0 [cctools|mig|qemu|all]" >&2; exit 2 ;;
+  all) build_cctools; build_mig; build_xnutools; build_qemu ;;
+  *) echo "usage: $0 [cctools|mig|xnutools|qemu|all]" >&2; exit 2 ;;
 esac

@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+# decomment FILE [r]: print FILE with C/C++ comments removed; with "r", also drop
+# blank lines. Stand-in for Apple's decomment. XNU only uses it to test whether
+# a header still has content after unifdef.
+import re, sys
+if len(sys.argv) < 2:
+    sys.exit("usage: decomment file [r]")
+src = open(sys.argv[1], errors="replace").read()
+tok = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
+out = tok.sub(lambda m: "" if m.group(0)[0] == "/" else m.group(0), src)
+if len(sys.argv) > 2 and sys.argv[2] == "r":
+    out = "".join(l + "\n" for l in out.splitlines() if l.strip())
+sys.stdout.write(out)
