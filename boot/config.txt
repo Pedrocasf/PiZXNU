@@ -1,0 +1,13 @@
+# Raspberry Pi Zero / Zero W firmware settings for PiBoot.
+# Copy to the SD card's FAT boot partition with bootcode.bin, start.elf,
+# fixup.dat and build/kernel.img.
+kernel=kernel.img
+arm_64bit=0
+# PL011 clock that boot/piboot/uart.c's baud divisor assumes.
+init_uart_clock=48000000
+# Put the PL011 on GPIO 14/15 instead of Bluetooth (Zero W).
+dtoverlay=disable-bt
+enable_uart=1
+# Pass ATAGS (with cmdline.txt's command line) rather than a Linux DTB.
+device_tree=
+gpu_mem=64

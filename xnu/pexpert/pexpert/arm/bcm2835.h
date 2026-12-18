@@ -1,0 +1,59 @@
+/*
+ * PiZXNU: Broadcom BCM2835 (Raspberry Pi Zero / Zero W) register map.
+ * Physical addresses, as the ARM sees them.
+ *
+ * Distributed under the Apple Public Source License 2.0, like the rest of xnu.
+ */
+#ifndef _PEXPERT_ARM_BCM2835_H_
+#define _PEXPERT_ARM_BCM2835_H_
+
+#define BCM2835_PERIPH_BASE	0x20000000u
+#define BCM2835_PERIPH_SIZE	0x01000000u
+
+#define BCM2835_SYSTIMER_BASE	(BCM2835_PERIPH_BASE + 0x003000)
+#define BCM2835_IRQ_BASE	(BCM2835_PERIPH_BASE + 0x00B200)
+#define BCM2835_MBOX_BASE	(BCM2835_PERIPH_BASE + 0x00B880)
+#define BCM2835_GPIO_BASE	(BCM2835_PERIPH_BASE + 0x200000)
+#define BCM2835_UART0_BASE	(BCM2835_PERIPH_BASE + 0x201000)	/* PL011 */
+#define BCM2835_EMMC_BASE	(BCM2835_PERIPH_BASE + 0x300000)
+#define BCM2835_USB_BASE	(BCM2835_PERIPH_BASE + 0x980000)	/* DWC OTG */
+
+/* PL011 registers (offsets) */
+#define PL011_DR		0x00
+#define PL011_FR		0x18
+#define PL011_IBRD		0x24
+#define PL011_FBRD		0x28
+#define PL011_LCRH		0x2C
+#define PL011_CR		0x30
+#define PL011_ICR		0x44
+#define PL011_FR_TXFF		(1u << 5)
+#define PL011_FR_RXFE		(1u << 4)
+#define PL011_FR_BUSY		(1u << 3)
+#define PL011_LCRH_FEN		(1u << 4)
+#define PL011_LCRH_WLEN8	(3u << 5)
+#define PL011_CR_UARTEN		(1u << 0)
+#define PL011_CR_TXE		(1u << 8)
+#define PL011_CR_RXE		(1u << 9)
+
+/* GPIO (offsets) */
+#define GPIO_GPFSEL1		0x04
+#define GPIO_GPPUD		0x94
+#define GPIO_GPPUDCLK0		0x98
+
+/* VideoCore mailbox (offsets) */
+#define MBOX_READ		0x00
+#define MBOX_STATUS		0x18
+#define MBOX_WRITE		0x20
+#define MBOX_FULL		0x80000000u
+#define MBOX_EMPTY		0x40000000u
+#define MBOX_CH_PROP		8
+
+/* System timer (offsets); free-running 1 MHz counter */
+#define SYSTIMER_CS		0x00
+#define SYSTIMER_CLO		0x04
+#define SYSTIMER_CHI		0x08
+#define SYSTIMER_C1		0x10
+#define SYSTIMER_C3		0x18
+#define BCM2835_SYSTIMER_HZ	1000000u
+
+#endif /* _PEXPERT_ARM_BCM2835_H_ */

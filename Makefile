@@ -1,0 +1,77 @@
+# PiZXNU top-level build.
+#
+#   make early   PiBoot + the early-boot ARM kernel -> build/kernel.img, build/piboot.elf
+#   make qemu    boot build/piboot.elf on QEMU's raspi0 (serial on stdio; Ctrl-A X quits)
+#   make test    boot it headless and check the serial log (boot/qemu-smoke.sh)
+#
+# The early kernel is built straight from its xnu sources here, until the XNU
+# build system can produce mach_kernel for ARM (phase 2 in docs/PORTING.md).
+
+TOOLS    := $(CURDIR)/tools/prefix/bin
+BUILD    := $(CURDIR)/build
+XNU      := $(CURDIR)/xnu
+CLANGINC := $(shell clang -print-resource-dir)/include
+
+# Kernel: armv6 Mach-O, ARM (not Thumb) instructions.
+KCC      := $(TOOLS)/arm-apple-darwin10-clang
+KLD      := $(TOOLS)/arm-apple-darwin10-ld
+KCFLAGS  := -arch armv6 -mno-thumb -mkernel -static -ffreestanding -nostdinc -fno-builtin \
+            -fno-common -fno-stack-protector -msoft-float -O2 -g -Wall -Wextra \
+            -Wno-unused-parameter -isystem $(CLANGINC) \
+            -I$(XNU)/osfmk -I$(XNU)/pexpert
+KLDFLAGS := -arch armv6 -static -e __start -pagezero_size 0 -image_base 0xC0001000 \
+            -sectalign __TEXT __text 0x1000 -dead_strip -no_uuid
+
+EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
+                     $(XNU)/pexpert/arm/pe_serial.c
+EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
+
+# PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.
+BCC      := clang --target=armv6kz-none-eabi -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
+BCFLAGS  := -ffreestanding -nostdlib -fno-builtin -O2 -g -Wall -Wextra -I$(XNU)/pexpert
+PIBOOT_SRCS := $(wildcard boot/piboot/*.c) boot/piboot/start.S
+PIBOOT_OBJS := $(patsubst boot/piboot/%,$(BUILD)/piboot/%.o,$(PIBOOT_SRCS))
+
+QEMU     := $(TOOLS)/qemu-system-arm
+
+.PHONY: all early qemu test clean
+all: early
+early: $(BUILD)/kernel.img
+
+$(BUILD)/early/%.s.o: $(XNU)/%.s
+	@mkdir -p $(dir $@)
+	$(KCC) $(KCFLAGS) -x assembler-with-cpp -c $< -o $@
+
+$(BUILD)/early/%.c.o: $(XNU)/%.c
+	@mkdir -p $(dir $@)
+	$(KCC) $(KCFLAGS) -c $< -o $@
+
+$(BUILD)/mach_kernel.early: $(EARLY_KERNEL_OBJS)
+	$(KLD) $(KLDFLAGS) -o $@ $^ 2>&1 | grep -v 'directory not found for option' || true
+	@test -f $@
+
+$(BUILD)/piboot/%.c.o: boot/piboot/%.c boot/piboot/piboot.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -c $< -o $@
+
+$(BUILD)/piboot/%.S.o: boot/piboot/%.S
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -c $< -o $@
+
+$(BUILD)/piboot/kernel_blob.o: boot/piboot/kernel_blob.S $(BUILD)/mach_kernel.early
+	$(BCC) $(BCFLAGS) -DKERNEL_FILE='"$(BUILD)/mach_kernel.early"' -c $< -o $@
+
+$(BUILD)/piboot.elf: $(filter-out %/kernel_blob.S.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/kernel_blob.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.img: $(BUILD)/piboot.elf
+	llvm-objcopy -O binary $< $@
+
+qemu: $(BUILD)/kernel.img
+	$(QEMU) -M raspi0 -kernel $(BUILD)/piboot.elf -serial mon:stdio -display none
+
+test: $(BUILD)/kernel.img
+	boot/qemu-smoke.sh
+
+clean:
+	rm -rf $(BUILD)
