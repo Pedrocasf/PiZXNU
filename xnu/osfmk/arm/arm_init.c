@@ -273,6 +273,28 @@ arm_init(boot_args *args)
 			    mmu_selftest_xn ? "enforced" : "not enforced (QEMU?)");
 		}
 	}
+	{
+		/* Compiler run-time and string routines (crt_test.c, early kernel only). */
+		extern int arm_crt_selftest(unsigned int *failed);
+		unsigned int failed;
+		int checks = arm_crt_selftest(&failed);
+
+		if (failed)
+			early_printf("crt/string self-test: FAILED check %u of %u\n", failed, checks);
+		else
+			early_printf("crt/string self-test: ok (%u checks)\n", checks);
+	}
+	{
+		/* BCM2835 system timer and interrupt controller (timer_test.c). */
+		extern int arm_timer_selftest(unsigned int *failed);
+		unsigned int failed;
+		int checks = arm_timer_selftest(&failed);
+
+		if (failed)
+			early_printf("timer/irq self-test: FAILED check %u of %u\n", failed, checks);
+		else
+			early_printf("timer/irq self-test: ok (%u checks)\n", checks);
+	}
 #endif
 
 	early_puts("Early boot done; stopping here until osfmk/arm can start Mach.\n");

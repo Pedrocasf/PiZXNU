@@ -859,3 +859,30 @@ mig_object_no_senders(
  * The implementation of this part of MIG objects is coming
  * "Real Soon Now"(TM).
  */
+
+/*
+ * PiZXNU: the MIG in this build is newer than 1504's kernel MIG stubs and
+ * calls this on a malformed reply. 1504 has no equivalent, so destroy the
+ * message the way ipc_kmsg_destroy() would: drop the remote port right and
+ * clean the body's descriptors. The reply buffer is not an ipc_kmsg, so
+ * there is nothing to free.
+ */
+void
+mach_msg_destroy_from_kernel(mach_msg_header_t *msg)
+{
+	mach_msg_bits_t mbits = msg->msgh_bits;
+	ipc_port_t port = msg->msgh_remote_port;
+
+	if (IP_VALID(port)) {
+		ipc_object_destroy((ipc_object_t)port,
+		    MACH_MSGH_BITS_REMOTE(mbits));
+		msg->msgh_remote_port = IP_NULL;
+	}
+
+	if (mbits & MACH_MSGH_BITS_COMPLEX) {
+		mach_msg_body_t *body = (mach_msg_body_t *)(msg + 1);
+
+		ipc_kmsg_clean_body(NULL, body->msgh_descriptor_count,
+		    (mach_msg_descriptor_t *)(body + 1));
+	}
+}

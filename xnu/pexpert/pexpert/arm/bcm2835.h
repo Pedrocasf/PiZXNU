@@ -74,8 +74,37 @@
 #define SYSTIMER_CS		0x00
 #define SYSTIMER_CLO		0x04
 #define SYSTIMER_CHI		0x08
+#define SYSTIMER_C0		0x0C
 #define SYSTIMER_C1		0x10
+#define SYSTIMER_C2		0x14
 #define SYSTIMER_C3		0x18
+#define SYSTIMER_CS_M0		(1u << 0)
+#define SYSTIMER_CS_M1		(1u << 1)
+#define SYSTIMER_CS_M2		(1u << 2)
+#define SYSTIMER_CS_M3		(1u << 3)
 #define BCM2835_SYSTIMER_HZ	1000000u
+
+/*
+ * ARM interrupt controller (offsets from BCM2835_IRQ_BASE). The system
+ * timer's four compare matches are GPU interrupts 0-3, in PENDING1.
+ */
+#define ARMCTRL_IRQ_PENDING_BASIC	0x00
+#define ARMCTRL_IRQ_PENDING1		0x04
+#define ARMCTRL_IRQ_PENDING2		0x08
+#define ARMCTRL_IRQ_FIQ_CONTROL		0x0C
+#define ARMCTRL_IRQ_ENABLE1		0x10
+#define ARMCTRL_IRQ_ENABLE2		0x14
+#define ARMCTRL_IRQ_ENABLE_BASIC	0x18
+#define ARMCTRL_IRQ_DISABLE1		0x1C
+#define ARMCTRL_IRQ_DISABLE2		0x20
+#define ARMCTRL_IRQ_DISABLE_BASIC	0x24
+
+/* GPU interrupt lines (bits in IRQ_PENDING1) used so far. */
+#define BCM2835_IRQ_SYSTIMER0		(1u << 0)
+#define BCM2835_IRQ_SYSTIMER1		(1u << 1)
+#define BCM2835_IRQ_SYSTIMER2		(1u << 2)
+#define BCM2835_IRQ_SYSTIMER3		(1u << 3)
+#define BCM2835_IRQ_UART0		(1u << 25)	/* GPU IRQ 57 */
+#define BCM2835_IRQ_USB			(1u << 9)	/* GPU IRQ 9 */
 
 #endif /* _PEXPERT_ARM_BCM2835_H_ */

@@ -251,20 +251,62 @@ when phase 5 starts.
 
    **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
-   list in `build/xnu-undefined.txt`). 211 remain:
+   list in `build/xnu-undefined.txt`). 114 remain:
 
    | group | symbols | for example |
    |---|---|---|
    | locks | ~~49~~ done | `lck_mtx_*`, `lck_rw_*`, `lck_spin_*`, `usimple_lock*`, `hw_lock_*` |
    | pmap and physical memory | ~~54~~ done | `pmap_enter`, `pmap_create`, `pmap_switch`, `kvtophys`, `mem_size` |
-   | threads and context switch | 48 | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return` |
-   | CPU, interrupts (preemption done) | 51 | `ml_set_interrupts_enabled`, `current_thread`, `_disable_preemption`, `cpu_number` |
-   | copy, string (atomics, physical copies done) | 18 | `copyin`, `copyout`, `bcopy`, `memcpy`, `hw_atomic_*`, `OSCompareAndSwap` |
-   | time | 19 | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
-   | compiler runtime | 9 | `__udivsi3`, `__divdi3`, ... (ARMv6 has no divide instruction) |
-   | debugger (kdp) | 25 | `kdp_machine_*`, `Debugger` |
-   | console and platform expert | 32 | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
-   | BSD machine-dependent | 25 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+   | CPU, interrupts | ~~51~~ done | `ml_set_interrupts_enabled`, `current_thread`, `cpu_number`, `machine_idle`, `halt_all_cpus` |
+   | time | ~~19~~ done | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
+   | compiler runtime | ~~9~~ done | `__udivsi3`, `__divdi3`, `__cxa_atexit` (ARMv6 has no divide instruction) |
+   | copy, string | ~~11~~ done | `bcopy`, `memcpy`, `memset`, `strlen`, `_OSSwapInt16/32` |
+   | copyin/copyout | 8 | `copyin`, `copyout`, `copystr`, `copywithin` (need fault fixups; with the exception vectors) |
+   | threads and context switch | 36 | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return` |
+   | debugger (kdp) | 24 | `kdp_machine_*`, `Debugger` |
+   | console and platform expert | 26 | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
+   | BSD machine-dependent | 18 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+   | commpage | 2 | `commpage_populate`, `commpage_set_timestamp` |
+
+   **Status (2026-12-19, later): the CPU, clock and run-time pieces are
+   in; 211 undefined symbols became 114.** What went in:
+   - `osfmk/arm/compiler_rt.c`: `/` and `%` for 32- and 64-bit integers
+     without a divide instruction (shift-subtract), signed wrappers, and
+     `__cxa_atexit`. ARMv6 has no hardware divide, and the kernel is
+     freestanding, so clang's calls had nowhere to go.
+   - `osfmk/arm/string.c`: `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
+     `bcopy`, `ovbcopy`, `bzero`, `strlen`, and external `_OSSwapInt16/32`.
+     Byte loops for now: ARMv6 faults on unaligned LDM/STRD.
+   - `osfmk/arm/bcm2835_timer.c`: the 1 MHz system timer's 64-bit CLO/CHI
+     counter, compare registers, and the ARM interrupt controller's
+     enable/disable/pending registers. `timer_test.c` checks compare 1 and
+     GPU IRQ 1 from the early kernel (17 checks on QEMU).
+   - `osfmk/arm/cpu.c` and `cpu_data_internal.h`: `cpu_data_master` for the
+     single core, CPU type/subtype (ARM/V6), processor mapping,
+     `cpu_info`/`cpu_control`, and the out-of-line `current_thread()` that
+     bsd/iokit (which do not see the inline) link against.
+   - `osfmk/arm/machine_routines.c`: CPSR interrupt state, `ast_pending`,
+     AST cause hooks, `machine_idle` (WFI with IRQs enabled), CPU count
+     and info, `ml_stack_remaining`, `halt_all_cpus`, and small glue
+     (`consider_machine_*`, `coredumpok`, `pmsControl` stub as the BCM2835
+     has no power stepping, `perfASTHook`, `debug_task`).
+   - `osfmk/arm/rtclock.c`, `etimer.c`, `conf.c`: absolute time is the
+     system timer's microseconds (timebase 1000/1), compare 1 is the event
+     timer interrupt, `setPop()` arms it, `timer_grab`/`timer_update` keep
+     the 32-bit hi/lo kernel timers coherent, and `gPEClockFrequencyInfo`
+     gives the sysctls plausible BCM2835 values. `rtclock_config()`
+     enables GPU IRQ 1 and calls `clock_timebase_init()`.
+   - Shared build fixes: bsd's `MASTER.arm` enables `config_fse` (the
+     security component already had `CONFIG_FSE=1`, so its `add_fsevent()`
+     calls had no definition), `vm_apple_protect.c` is in `files.arm`,
+     `mach_msg_destroy_from_kernel()` exists for the newer MIG's reply
+     error path, and `etext`/`sectPRELINKB`/`sectSizePRELINK` are filled
+     from the Mach-O header in `arm_vm_init()`.
+   - Note for reconfiguring: the bundled `config(8)` segfaults when it
+     rewrites an existing option header whose value changed (for example
+     `config_fse.h` going 0 to 1). Delete that generated header
+     (`build/xnu/obj/*/.../config_<option>.h`) before rebuilding; a fresh
+     build never hits it.
 
    **Locks (done).** `osfmk/arm/atomic.c` has the atomics (`hw_atomic_*`,
    `hw_compare_and_store`, `OSCompareAndSwap`, with LDREX/STREX; the

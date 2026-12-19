@@ -273,6 +273,12 @@ extern void ipc_kmsg_destroy(
 extern void ipc_kmsg_destroy_dest(
 	ipc_kmsg_t	kmsg);
 
+/* clean the descriptors of a message body (ipc_kmsg.c) */
+extern void ipc_kmsg_clean_body(
+	ipc_kmsg_t		kmsg,
+	mach_msg_type_number_t	number,
+	mach_msg_descriptor_t	*desc);
+
 /* Preallocate a kernel message buffer */
 extern ipc_kmsg_t ipc_kmsg_prealloc(
 	mach_msg_size_t	size);

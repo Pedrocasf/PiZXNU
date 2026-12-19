@@ -85,6 +85,7 @@
 #include <vm/vm_object.h>
 #include <vm/vm_page.h>
 #include <string.h>
+#include <libkern/kernel_mach_header.h>
 
 #include <pexpert/arm/boot.h>
 #include <arm/pmap.h>
@@ -109,6 +110,11 @@ vm_offset_t	static_memory_end;	/* below: the RAM window (IOMemoryDescriptor) */
 int		nx_enabled = 1;
 int		allow_data_exec = 0;	/* iOS: no executable data or stack */
 int		allow_stack_exec = 0;
+
+/* Mach-O segment addresses libkern/iokit ask for (ios_init/OSKext/OSDebug). */
+void			*sectPRELINKB;
+unsigned long		sectSizePRELINK;
+vm_offset_t		etext;
 
 uint64_t	pmap_nesting_size_min = PMAP_NEST_GRAIN;
 uint64_t	pmap_nesting_size_max = ARM_USER_VA_LIMIT;
@@ -449,6 +455,16 @@ arm_vm_init(boot_args *args)
 	unsigned int i, nl2;
 	pt_entry_t *l2;
 
+	/* Where the Mach-O __TEXT and __PRELINK_TEXT segments ended up. */
+	{
+		unsigned long text_size;
+
+		etext = (vm_offset_t)getsegdatafromheader(&_mh_execute_header,
+		    "__TEXT", &text_size);
+		sectPRELINKB = getsegdatafromheader(&_mh_execute_header,
+		    "__PRELINK_TEXT", &sectSizePRELINK);
+	}
+
 	gVirtBase = args->virtBase;
 	gPhysBase = args->physBase;
 	gPhysSize = trunc_page(args->memSize);
@@ -559,6 +575,15 @@ boolean_t
 pmap_valid_page(ppnum_t pn)
 {
 	return pmap_phys_in_window(ptoa(pn), PAGE_SIZE);
+}
+
+/* Core dumps may read any mapped page; NX does not hide it from the dumper. */
+boolean_t
+coredumpok(vm_map_t map, vm_offset_t va)
+{
+	(void)map;
+	(void)va;
+	return TRUE;
 }
 
 void

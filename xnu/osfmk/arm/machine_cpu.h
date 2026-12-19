@@ -37,6 +37,9 @@
 #include <kern/kern_types.h>
 #include <pexpert/pexpert.h>
 
+extern void	cpu_bootstrap(void);
+extern void	cpu_init(void);
+
 extern void	cpu_machine_init(
 	void);
 

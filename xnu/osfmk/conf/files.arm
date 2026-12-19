@@ -17,3 +17,12 @@ osfmk/arm/atomic.c		standard
 osfmk/arm/locks_arm.c		standard
 osfmk/arm/pmap.c		standard
 osfmk/arm/caches.c		standard
+osfmk/arm/compiler_rt.c		standard
+osfmk/arm/string.c		standard
+osfmk/arm/bcm2835_timer.c	standard
+osfmk/arm/cpu.c			standard
+osfmk/arm/machine_routines.c	standard
+osfmk/arm/rtclock.c		standard
+osfmk/arm/etimer.c		standard
+osfmk/arm/conf.c		standard
+osfmk/vm/vm_apple_protect.c	standard

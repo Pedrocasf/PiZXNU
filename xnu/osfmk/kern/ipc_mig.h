@@ -212,4 +212,7 @@ boolean_t mig_object_no_senders(
 
 #endif  /* MACH_KERNEL_PRIVATE */
 
+
+extern void mach_msg_destroy_from_kernel(mach_msg_header_t *msg);
+
 #endif	/* _KERN_IPC_MIG_H_ */

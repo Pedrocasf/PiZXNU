@@ -28,7 +28,10 @@ EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
                      $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c \
                      $(XNU)/pexpert/arm/pe_usbserial.c \
                      $(XNU)/osfmk/arm/atomic.c $(XNU)/osfmk/arm/atomic_test.c \
-                     $(XNU)/osfmk/arm/mmu_test.c
+                     $(XNU)/osfmk/arm/mmu_test.c \
+                     $(XNU)/osfmk/arm/compiler_rt.c $(XNU)/osfmk/arm/string.c \
+                     $(XNU)/osfmk/arm/crt_test.c \
+                     $(XNU)/osfmk/arm/bcm2835_timer.c $(XNU)/osfmk/arm/timer_test.c
 EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
 
 # PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.

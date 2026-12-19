@@ -22,7 +22,9 @@ run() { # name image expected-cmdline [qemu args...]
     for want in "Entering kernel at" "PiZXNU: XNU 1504 ARM kernel, running at virtual 0xc" \
                 "machineType 0x00002835" "command line \"$cmdline\"" "uart0 (arm,pl011)" \
                 "Heartbeat: ACT LED blinks at 1 Hz" "USB serial console: " \
-                "atomics self-test: ok (23 checks)" "mmu self-test: ok (24 checks)"; do
+                "atomics self-test: ok (23 checks)" "mmu self-test: ok (24 checks)" \
+                "crt/string self-test: ok (51 checks)" \
+                "timer/irq self-test: ok (17 checks)"; do
         if grep -aqF "$want" "$log"; then echo "ok    [$name] $want"
         else echo "FAIL  [$name] $want"; bad=1; fi
     done
