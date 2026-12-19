@@ -59,8 +59,11 @@ serial_getc(void)
 	if (uart_base == 0)
 		return -1;
 	dmb();
-	if (!(UART_REG(PL011_FR) & PL011_FR_RXFE))
-		c = (int)(UART_REG(PL011_DR) & 0xff);
+	while (c < 0 && !(UART_REG(PL011_FR) & PL011_FR_RXFE)) {
+		uint32_t dr = UART_REG(PL011_DR);
+		if (!(dr & PL011_DR_ERRORS))	/* drop line noise and breaks */
+			c = (int)(dr & 0xff);
+	}
 	dmb();
 	return c;
 }

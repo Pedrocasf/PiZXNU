@@ -27,16 +27,25 @@ void uart_init(void)
 	sel3 &= ~((7u << 6) | (7u << 9));
 	mmio_write(GPIO(GPIO_GPFSEL3), sel3);
 
-	/* GPIO14/15 to ALT0 (TXD0/RXD0), pulls off. */
+	/*
+	 * GPIO14/15 to ALT0 (TXD0/RXD0). RXD gets a pull-up: with no adapter
+	 * attached it would float and the UART would read noise as 0x00 bytes.
+	 */
 	uint32_t sel = mmio_read(GPIO(GPIO_GPFSEL1));
 	sel &= ~((7u << 12) | (7u << 15));
 	sel |= (4u << 12) | (4u << 15);
 	mmio_write(GPIO(GPIO_GPFSEL1), sel);
-	mmio_write(GPIO(GPIO_GPPUD), 0);
+	mmio_write(GPIO(GPIO_GPPUD), 0);		/* GPIO14: no pull */
 	delay(150);
-	mmio_write(GPIO(GPIO_GPPUDCLK0), (1u << 14) | (1u << 15));
+	mmio_write(GPIO(GPIO_GPPUDCLK0), 1u << 14);
 	delay(150);
 	mmio_write(GPIO(GPIO_GPPUDCLK0), 0);
+	mmio_write(GPIO(GPIO_GPPUD), 2);		/* GPIO15: pull up */
+	delay(150);
+	mmio_write(GPIO(GPIO_GPPUDCLK0), 1u << 15);
+	delay(150);
+	mmio_write(GPIO(GPIO_GPPUDCLK0), 0);
+	mmio_write(GPIO(GPIO_GPPUD), 0);
 
 	mmio_write(UART(PL011_ICR), 0x7ff);
 	/* 48 MHz / (16 * 115200) = 26.0417: IBRD 26, FBRD round(0.0417 * 64) = 3 */
@@ -55,7 +64,10 @@ void uart_putc(char c)
 
 int uart_getc(void)
 {
-	if (mmio_read(UART(PL011_FR)) & PL011_FR_RXFE)
-		return -1;
-	return (int)(mmio_read(UART(PL011_DR)) & 0xff);
+	while (!(mmio_read(UART(PL011_FR)) & PL011_FR_RXFE)) {
+		uint32_t dr = mmio_read(UART(PL011_DR));
+		if (!(dr & PL011_DR_ERRORS))	/* drop line noise and breaks */
+			return (int)(dr & 0xff);
+	}
+	return -1;
 }

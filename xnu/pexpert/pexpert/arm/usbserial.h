@@ -41,7 +41,8 @@ int  usbser_getc(void);
 uint32_t usbser_read(uint8_t *buf, uint32_t len);
 /*
  * Sends what is still queued (for up to drain_timeout_us), then disconnects
- * from the bus, so the next stage can bring the controller up afresh.
+ * from the bus for 0.5 s, so the host notices and the next stage can bring
+ * the controller up afresh.
  */
 void usbser_shutdown(uint32_t drain_timeout_us);
 enum usbser_state usbser_state(void);

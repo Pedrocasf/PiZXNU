@@ -105,6 +105,9 @@ never written.
 - `piload=<seconds>` in `cmdline.txt` changes the window (`piload=0` turns
   it off). The window also stays open 3 s past the moment the host opens the
   port, so a slow enumeration doesn't miss it.
+- Verified on a Pi Zero (rev 900093) from WSL: reset by `PZXR`, kernel and
+  PiBoot images over USB at about 430 KB/s, console followed across each
+  re-enumeration.
 - Over the GPIO UART it works too (`tools/piload.py --port /dev/ttyUSB0`),
   at about 11 KB/s. `make test` exercises this path on QEMU.
 

@@ -668,6 +668,14 @@ usbser_shutdown(uint32_t drain_timeout_us)
 	wr(DCTL, rd(DCTL) | DCTL_SFTDISCON);	/* the host sees an unplug */
 	dmb();
 	us.state = USBSER_OFF;
+	/*
+	 * Stay off the bus long enough for the host to notice. A blip of a few
+	 * milliseconds can leave a Windows program holding a dead COM handle
+	 * while the port silently comes back under the same name.
+	 */
+	start = now_us();
+	while (now_us() - start < 500000)
+		;
 }
 
 enum usbser_state

@@ -23,11 +23,18 @@ $ErrorActionPreference = "Stop"
 
 function Note($msg) { [Console]::Error.WriteLine("[piload] $msg") }
 
+# The COM name is looked up once (WMI is slow) and then watched in the
+# registry's list of serial ports, which changes as soon as the Pi drops off USB.
+$script:portName = $Port
+function Port-Present {
+    return [System.IO.Ports.SerialPort]::GetPortNames() -contains $script:portName
+}
+
 function Find-PiPort {
-    if ($Port) { return $Port }
+    if ($script:portName) { if (Port-Present) { return $script:portName } else { return $null } }
     $dev = Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'USB\\VID_1209&PID_0001%'" |
         Where-Object { $_.Name -match '\((COM\d+)\)' } | Select-Object -First 1
-    if ($dev -and $dev.Name -match '\((COM\d+)\)') { return $Matches[1] }
+    if ($dev -and $dev.Name -match '\((COM\d+)\)') { $script:portName = $Matches[1]; return $script:portName }
     return $null
 }
 
@@ -47,6 +54,8 @@ function Open-Pi([double]$timeout) {
                 $p.WriteBufferSize = 65536
                 $p.Open()
                 $script:sp = $p
+                Start-Sleep -Milliseconds 300   # let the arrival's own events land
+                Clear-DevEvents
                 return $true
             } catch [System.UnauthorizedAccessException] {
                 if (-not $script:busyNoted) {
@@ -70,6 +79,17 @@ function Close-Pi {
 }
 
 $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+$script:lastCheck = Get-Date
+# Device arrivals and removals anywhere on the system. Any of them while the
+# port is open makes us reopen it, in case the Pi re-enumerated too quickly
+# for the port list check to see it go.
+$script:devEvents = $true
+try {
+    Register-CimIndicationEvent -ClassName Win32_DeviceChangeEvent -SourceIdentifier piload-dev -ErrorAction Stop
+} catch { $script:devEvents = $false }
+function Clear-DevEvents {
+    if ($script:devEvents) { Get-Event -SourceIdentifier piload-dev -ErrorAction SilentlyContinue | Remove-Event }
+}
 $script:pending = ""
 
 # Reads what is available; prints it (minus PZXL-READY lines); returns complete lines.
@@ -77,7 +97,16 @@ function Read-Pi([int]$ms) {
     $lines = @()
     $end = (Get-Date).AddMilliseconds($ms)
     do {
-        $n = $script:sp.BytesToRead      # throws once the device is gone
+        # A vanished USB device does not always make the open handle fail.
+        if (((Get-Date) - $script:lastCheck).TotalMilliseconds -gt 250) {
+            $script:lastCheck = Get-Date
+            if (-not (Port-Present)) { throw "port gone" }
+            if ($script:devEvents -and (Get-Event -SourceIdentifier piload-dev -ErrorAction SilentlyContinue)) {
+                Clear-DevEvents
+                throw "device change"
+            }
+        }
+        $n = $script:sp.BytesToRead
         if ($n -gt 0) {
             $buf = New-Object byte[] $n
             $got = $script:sp.Read($buf, 0, $n)
@@ -147,6 +176,11 @@ while (-not $sent -and (Get-Date) -lt $deadline) {
             if (-not $resetSent) {
                 Note "no load window; asking the running kernel to reset"
                 $script:sp.Write("PZXR"); $resetSent = $true
+                # Wait for the Pi to drop off USB, then let go of the old handle.
+                $gone = (Get-Date).AddSeconds(3)
+                while ((Port-Present) -and (Get-Date) -lt $gone) { try { $null = Read-Pi 100 } catch { break } }
+                Close-Pi
+                Note "waiting for PiBoot's load window"
             }
             continue
         }

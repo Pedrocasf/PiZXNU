@@ -21,6 +21,7 @@
 /* PL011 registers (offsets) */
 #define PL011_DR		0x00
 #define PL011_FR		0x18
+#define PL011_DR_ERRORS		0xF00u	/* overrun, break, parity, framing */
 #define PL011_IBRD		0x24
 #define PL011_FBRD		0x28
 #define PL011_LCRH		0x2C
