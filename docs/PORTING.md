@@ -346,7 +346,7 @@ when phase 5 starts.
    - Object-name note: the vector file is `vectors.s`, not `exception.s`,
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
-   **Status (2026-12-19, final): the full `mach_kernel` links and boots to
+   **Status (2026-12-19, kernel link): the full `mach_kernel` links and boots to
    BSD init.** All 364 machine-dependent symbols are resolved;
    `tools/xnu-make` produces `build/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel`
    (armv6, 4.5 MB), `make full` embeds it in PiBoot as
@@ -367,10 +367,11 @@ when phase 5 starts.
      constructor initializes `OSKext`, and IOKit creates the platform root.
      `bsd_init()` starts (booter memory-map message, BSD copyright, MAC
      framework, buffer headers).
-   - It stops in `IOPanicPlatform::start`:
+   - At this point it stopped in `IOPanicPlatform::start`:
      `Unable to find driver for this platform: "RaspberryPi,Zero".`
      The BCM2835 platform expert (with its CPU, interrupt-controller, timer
-     and device-tree binding) is the next piece. The kernel is a working
+     and device-tree binding) was the next piece; see the phase 4 status
+     below. The kernel is a working
      multiprocessing (single-core) Mach with a working VM, scheduler,
      exception handlers, timer and IOKit runtime underneath that.
    What went in for the link and the boot:
@@ -486,6 +487,39 @@ when phase 5 starts.
    `libkern/arm` (atomics, OSByteOrder), the pexpert BCM2835 platform, and an
    IOKit platform expert driven by the device tree. Goal: `bsd_init` mounts
    an HFS+ ramdisk root.
+
+   **Status (2026-12-19, later): the platform expert starts and `bsd_init`
+   reaches the root-device wait.**
+   - `BCM2835PlatformExpert` (`iokit/Drivers/platform/drvBCM2835PlatformExpert`,
+     a subclass of `IODTPlatformExpert`) matches the `RaspberryPi,Zero` root
+     through a new `gIOKernelConfigTables` personality, so
+     `IOPanicPlatform` no longer matches. `IODTPlatformExpert` publishes the
+     device tree. `start()` also publishes the `IORTC` resource, so
+     `IOKitInitializeTime()` does not spend 30 seconds waiting for an RTC
+     that does not exist.
+   - `bsd/dev/arm/conf.c` now has 64 cdevsw/bdevsw majors and a matching
+     `chrtoblktab`. With only 16 majors, `ptmx_init()` and `bpf_init()`
+     could not allocate majors; `loopattach()` then called `bpfattach()`
+     with a NULL lock and faulted.
+   - Exception exits now take ASTs only when the exception came from user
+     mode. Taking `AST_ALL` on a kernel-mode exception can block with
+     `thread_exception_return` as the continuation; on a kernel thread that
+     has no user state this appeared as a "user" prefetch abort at pc 0.
+     `_arm_return_to_user` now checks `machine.upcb` and panics with a
+     backtrace if a kernel thread ever takes that path.
+   - The boot now gets through `bsd_bufferinit` (2211 buffer headers),
+     `mbinit` (27 MB), `bsd_autoconf`/`kminit`, `ptmx_init`, `bpf_init` and
+     `loopattach`. It then stops in `IOFindBSDRoot` waiting for an `IOMedia`
+     service with `Content = Apple_HFS`. The next pieces are a block-storage
+     or `IOMedia` provider plus an HFS+ root image. `IOFindBSDRoot` already
+     knows the `rd=mdX` path through a `/chosen/memory-map` `RAMDisk`
+     property, so a PiBoot-provided ramdisk is the shortest route to a
+     mounted root. The platform expert still needs real CPU,
+     interrupt-controller and timer provider classes, and phase 5's syscall
+     and commpage work is still outstanding.
+   - `make test-full` now also checks
+     `bsd_autoconf: calling kminit`; `make test` remains green (atomics 23,
+     mmu 24, crt/string 51, timer/irq 17, piload).
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.

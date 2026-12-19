@@ -15,7 +15,8 @@ fail=0
 for want in "PiZXNU: XNU 1504 ARM kernel, running at virtual 0xc" \
             "PiZXNU: starting Mach" "Darwin Kernel Version 10.8.0" \
             "calling load_context - done" "calling kdp_init" \
-            "MAC Framework successfully initialized"; do
+            "MAC Framework successfully initialized" \
+            "bsd_autoconf: calling kminit"; do
     if grep -aqF "$want" "$log"; then echo "ok    [full] $want"
     else echo "FAIL  [full] $want"; fail=1; fi
 done

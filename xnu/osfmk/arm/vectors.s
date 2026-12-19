@@ -237,7 +237,6 @@ arm_kernel_entry:
 
 	mov	r0, sp
 	bl	_arm_dispatch_exception
-	bl	_arm_exception_check_ast
 
 	/* Restore the full kernel state and return to the interrupted PC. */
 	ldr	r0, [sp, #SS_CPSR]

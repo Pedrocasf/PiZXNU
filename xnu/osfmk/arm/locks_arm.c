@@ -283,7 +283,8 @@ lck_mtx_lock(lck_mtx_t *lck)
 			return;
 		}
 		if (MTX_OWNER(v) == self)
-			panic("lck_mtx_lock: mutex %p already owned by thread %p", lck, self);
+			panic("lck_mtx_lock: mutex %p already owned by thread %p caller %p",
+			    lck, self, __builtin_return_address(0));
 		*MTX_DATA(lck) = v | MTX_WAIT | MTX_ILK;
 		/* Drops the interlock, blocks; then try again. */
 		lck_mtx_lock_wait(lck, MTX_OWNER(v));

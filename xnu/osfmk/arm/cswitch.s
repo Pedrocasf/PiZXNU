@@ -141,6 +141,10 @@ _arm_return_to_user:
 	cpsid	if
 
 	mrc	p15, 0, r0, c13, c0, 4		/* current_thread */
+	ldr	r1, [r0, #TH_UPCB]
+	cmp	r1, #0
+	beq	arm_return_from_kernel_thread
+
 	add	r0, r0, #TH_USS			/* &uss */
 
 	ldr	r1, [r0, #SS_CPSR]
@@ -161,6 +165,17 @@ _arm_return_to_user:
 	ldmia	lr, {r0-r12}
 	ldr	lr, [lr, #SS_PC]
 	movs	pc, lr				/* CPSR = SPSR, PC = user pc */
+
+/*
+ * A kernel thread (machine.upcb == NULL) must never enter user mode: it has
+ * no user state to restore. This catches such a bug with the caller address.
+ */
+arm_return_from_kernel_thread:
+	mov	r1, lr
+	mov	r2, r7
+	mov	r3, sp
+	bl	_arm_bad_user_return
+	b	arm_return_from_kernel_thread
 
 /*
  * Called from C (e.g. thread_syscall_return) to return to user mode.

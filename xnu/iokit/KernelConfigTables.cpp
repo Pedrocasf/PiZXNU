@@ -58,6 +58,13 @@ const char * gIOKernelConfigTables =
 "       'IONameMatch'           = nvram;"
 "   }"
 #endif /* PPC */
+"   ,"
+"   {"
+"     'IOClass'         = BCM2835PlatformExpert;"
+"     'IOProviderClass' = IOPlatformExpertDevice;"
+"     'IONameMatch'     = 'RaspberryPi,Zero';"
+"     'IOProbeScore'    = 1000:32;"
+"   }"
 ")";
 
 
