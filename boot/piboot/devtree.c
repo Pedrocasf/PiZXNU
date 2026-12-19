@@ -131,7 +131,7 @@ static struct node *io_device(struct node *armio, const char *name, const char *
 static const char root_compat[] = "RaspberryPi,Zero\0BCM2835\0";
 
 uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t mem_size,
-		       uint32_t board_rev)
+		       uint32_t board_rev, const char *log, uint32_t log_len)
 {
 	npool = 0;
 
@@ -145,6 +145,8 @@ uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t m
 	struct node *chosen = node_new(root, "chosen");
 	prop_str(chosen, "firmware-version", "PiBoot-1");
 	prop_u32(chosen, "debug-enabled", 1);
+	/* PiBoot's console output so far, so the kernel can replay it on the USB console. */
+	prop_bytes(chosen, "piboot-log", log, log_len);
 
 	struct node *cpus = node_new(root, "cpus");
 	struct node *cpu0 = node_new(cpus, "cpu0");

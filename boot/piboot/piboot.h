@@ -56,6 +56,16 @@ void led_blink_forever(uint32_t on_us, uint32_t off_us) __attribute__((noreturn)
 /* mbox.c */
 int mbox_get_arm_memory(uint32_t *base, uint32_t *size);
 int mbox_get_board_revision(uint32_t *rev);
+int mbox_power_on(uint32_t device);
+#define MBOX_POWER_USB	3
+
+/* lib.c: everything printf() writes is also kept here, for the kernel and USB. */
+#define PIBOOT_LOG_SIZE	8192
+extern char piboot_log[PIBOOT_LOG_SIZE];
+extern uint32_t piboot_log_len;
+
+/* main.c: set once the USB block is powered, so panic() may use it. */
+extern int usb_powered;
 
 /* macho.c */
 struct loaded_kernel {
@@ -67,7 +77,7 @@ int macho_load(const void *image, size_t size, uint32_t virt_base, uint32_t phys
 
 /* devtree.c */
 uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t mem_size,
-		       uint32_t board_rev);
+		       uint32_t board_rev, const char *log, uint32_t log_len);
 
 /* start.S */
 void piboot_jump(uint32_t entry, uint32_t boot_args_phys) __attribute__((noreturn));

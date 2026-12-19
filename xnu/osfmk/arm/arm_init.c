@@ -12,6 +12,7 @@
 #include <stdarg.h>
 #include <pexpert/arm/boot.h>
 #include <pexpert/arm/bcm2835.h>
+#include <pexpert/arm/usbserial.h>
 #include <arm/early_io.h>
 
 void arm_init(boot_args *args) __attribute__((noreturn));
@@ -19,9 +20,19 @@ void arm_init(boot_args *args) __attribute__((noreturn));
 extern void pe_arm_set_uart_base(uintptr_t vaddr);
 extern int  serial_init(void);
 extern void serial_putc(char c);
+extern int  serial_getc(void);
 extern void pe_arm_set_periph_base(uintptr_t vaddr);
 extern void pe_arm_led_set(int on);
 extern void pe_arm_delay_us(uint32_t us);
+extern uint32_t pe_arm_now_us(void);
+
+/* Console output goes to the PL011 and to the USB serial console. */
+static void
+cons_putc(char c)
+{
+	serial_putc(c);
+	usbser_putc(c);
+}
 
 /*
  * Tiny formatted output for the bring-up console, until osfmk's printf and
@@ -32,8 +43,8 @@ early_puts(const char *s)
 {
 	for (; *s; s++) {
 		if (*s == '\n')
-			serial_putc('\r');
-		serial_putc(*s);
+			cons_putc('\r');
+		cons_putc(*s);
 	}
 }
 
@@ -43,7 +54,7 @@ early_hex(uint32_t v)
 	static const char digits[] = "0123456789abcdef";
 	early_puts("0x");
 	for (int shift = 28; shift >= 0; shift -= 4)
-		serial_putc(digits[(v >> shift) & 0xf]);
+		cons_putc(digits[(v >> shift) & 0xf]);
 }
 
 static void
@@ -59,7 +70,7 @@ early_dec(uint32_t v)
 			d++;
 		}
 		if (d != '0' || started || i == 9) {
-			serial_putc(d);
+			cons_putc(d);
 			started = 1;
 		}
 	}
@@ -73,15 +84,15 @@ early_printf(const char *fmt, ...)
 	for (; *fmt; fmt++) {
 		if (*fmt != '%') {
 			if (*fmt == '\n')
-				serial_putc('\r');
-			serial_putc(*fmt);
+				cons_putc('\r');
+			cons_putc(*fmt);
 			continue;
 		}
 		switch (*++fmt) {
 		case 'x': early_hex(va_arg(ap, uint32_t)); break;
 		case 'u': early_dec(va_arg(ap, uint32_t)); break;
 		case 's': early_puts(va_arg(ap, const char *)); break;
-		default: serial_putc('?'); break;
+		default: cons_putc('?'); break;
 		}
 	}
 	va_end(ap);
@@ -118,6 +129,63 @@ dt_dump_node(const uint8_t *p, int depth)
 	return p;
 }
 
+static int
+name_is(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == 0 && *b == 0;
+}
+
+/* Skips one node (and its subtree), returning the address after it. */
+static const uint8_t *
+dt_skip_node(const uint8_t *p)
+{
+	const uint32_t *hdr = (const uint32_t *)p;
+	uint32_t nprops = hdr[0], nkids = hdr[1];
+	p += 8;
+	for (uint32_t i = 0; i < nprops; i++)
+		p += 36 + (((*(const uint32_t *)(p + 32) & 0x7fffffff) + 3) & ~3u);
+	for (uint32_t i = 0; i < nkids; i++)
+		p = dt_skip_node(p);
+	return p;
+}
+
+/* Finds property prop of the root's child named node. */
+static const void *
+dt_child_prop(const uint8_t *root, const char *node, const char *prop, uint32_t *len)
+{
+	const uint32_t *hdr = (const uint32_t *)root;
+	uint32_t nprops = hdr[0], nkids = hdr[1];
+	const uint8_t *p = root + 8;
+	for (uint32_t i = 0; i < nprops; i++)
+		p += 36 + (((*(const uint32_t *)(p + 32) & 0x7fffffff) + 3) & ~3u);
+	for (uint32_t k = 0; k < nkids; k++) {
+		const uint32_t *khdr = (const uint32_t *)p;
+		const uint8_t *q = p + 8;
+		const void *found = 0;
+		uint32_t found_len = 0;
+		int match = 0;
+		for (uint32_t i = 0; i < khdr[0]; i++) {
+			const char *pname = (const char *)q;
+			uint32_t plen = *(const uint32_t *)(q + 32) & 0x7fffffff;
+			if (name_is(pname, "name") && name_is((const char *)(q + 36), node))
+				match = 1;
+			if (name_is(pname, prop)) {
+				found = q + 36;
+				found_len = plen;
+			}
+			q += 36 + ((plen + 3) & ~3u);
+		}
+		if (match) {
+			*len = found_len;
+			return found;
+		}
+		p = dt_skip_node(p);
+	}
+	return 0;
+}
+
 static uint32_t
 read_cpuid(void)
 {
@@ -141,9 +209,26 @@ arm_init(boot_args *args)
 	pe_arm_set_uart_base(ARM_EARLY_IO_P2V(BCM2835_UART0_BASE));
 	serial_init();
 
+	/*
+	 * USB serial console on the OTG port. PiBoot powered the controller.
+	 * Output is buffered until the host enumerates us and opens the port,
+	 * so start with PiBoot's own log (the UART has already shown it).
+	 */
+	int usb_err = usbser_init(ARM_EARLY_IO_P2V(BCM2835_USB_BASE),
+	    ARM_EARLY_IO_P2V(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO));
+	int usb_ok = usb_err == 0;
+	if (usb_ok) {
+		uint32_t log_len = 0;
+		const char *log = dt_child_prop((const uint8_t *)args->deviceTreeP, "chosen",
+		    "piboot-log", &log_len);
+		for (uint32_t i = 0; log && i < log_len; i++)
+			usbser_putc(log[i]);
+	}
+
 	early_printf("\nPiZXNU: XNU 1504 ARM kernel, running at virtual %x\n",
 	    (uint32_t)(uintptr_t)&arm_init);
 	early_printf("CPU MIDR %x, SCTLR %x\n", read_cpuid(), read_sctlr());
+	early_printf("USB serial console: %s\n", usb_ok ? "waiting for host" : usbser_strerror(usb_err));
 	early_printf("boot_args %x: revision %u version %u\n", (uint32_t)(uintptr_t)args,
 	    args->Revision, args->Version);
 	early_printf("  virtBase %x physBase %x memSize %x (%u MB)\n", args->virtBase,
@@ -156,13 +241,44 @@ arm_init(boot_args *args)
 	dt_dump_node((const uint8_t *)args->deviceTreeP, 1);
 
 	early_puts("Early boot done; stopping here until osfmk/arm can start Mach.\n");
-	early_puts("Heartbeat: ACT LED blinks at 1 Hz.\n");
+	early_puts("Heartbeat: ACT LED blinks at 1 Hz; twice a second once a USB host configures us.\n");
+	early_puts("Type here: characters echo back.\n");
 
-	/* 1 Hz heartbeat on the ACT LED: the kernel is alive with the MMU on. */
+	/*
+	 * Main loop until Mach starts: service the USB console, echo input from
+	 * either console, and drive the LED:
+	 *   1 Hz single blink   running, no USB host yet
+	 *   1 Hz double blink   a USB host has configured the serial device
+	 */
+	uint32_t period_start = pe_arm_now_us();
+	enum usbser_state last = usbser_state();
 	for (;;) {
-		pe_arm_led_set(1);
-		pe_arm_delay_us(500000);
-		pe_arm_led_set(0);
-		pe_arm_delay_us(500000);
+		usbser_poll();
+
+		enum usbser_state st = usbser_state();
+		if (st != last) {
+			if (st == USBSER_OPEN)
+				early_puts("[usb] port opened on the host\n");
+			last = st;
+		}
+
+		int c = usbser_getc();
+		if (c < 0)
+			c = serial_getc();
+		if (c >= 0) {
+			if (c == '\r')
+				early_puts("\n");
+			else
+				cons_putc((char)c);
+		}
+
+		uint32_t t = pe_arm_now_us() - period_start;
+		if (t >= 1000000) {
+			period_start += 1000000;
+			t -= 1000000;
+		}
+		int on = st >= USBSER_CONFIGURED ?
+		    (t < 100000 || (t >= 250000 && t < 350000)) : (t < 500000);
+		pe_arm_led_set(on);
 	}
 }

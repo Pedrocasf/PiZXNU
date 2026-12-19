@@ -24,14 +24,16 @@ KLDFLAGS := -arch armv6 -static -e __start -pagezero_size 0 -image_base 0xC00010
             -sectalign __TEXT __text 0x1000 -dead_strip -no_uuid
 
 EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
-                     $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c
+                     $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c \
+                     $(XNU)/pexpert/arm/pe_usbserial.c
 EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
 
 # PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.
 BCC      := clang --target=armv6kz-none-eabi -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
 BCFLAGS  := -ffreestanding -nostdlib -fno-builtin -O2 -g -Wall -Wextra -I$(XNU)/pexpert
 PIBOOT_SRCS := $(wildcard boot/piboot/*.c) boot/piboot/start.S
-PIBOOT_OBJS := $(patsubst boot/piboot/%,$(BUILD)/piboot/%.o,$(PIBOOT_SRCS))
+PIBOOT_OBJS := $(patsubst boot/piboot/%,$(BUILD)/piboot/%.o,$(PIBOOT_SRCS)) \
+               $(BUILD)/piboot/pe_usbserial.c.o
 
 QEMU     := $(TOOLS)/qemu-system-arm
 
@@ -50,7 +52,7 @@ $(BUILD)/early/%.s.o: $(XNU)/%.s
 	@mkdir -p $(dir $@)
 	$(KCC) $(KCFLAGS) -x assembler-with-cpp -c $< -o $@
 
-$(BUILD)/early/%.c.o: $(XNU)/%.c
+$(BUILD)/early/%.c.o: $(XNU)/%.c $(wildcard $(XNU)/pexpert/pexpert/arm/*.h) $(XNU)/osfmk/arm/early_io.h
 	@mkdir -p $(dir $@)
 	$(KCC) $(KCFLAGS) -c $< -o $@
 
@@ -59,6 +61,11 @@ $(BUILD)/mach_kernel.early: $(EARLY_KERNEL_OBJS)
 	@test -f $@
 
 $(BUILD)/piboot/%.c.o: boot/piboot/%.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -c $< -o $@
+
+# The USB console driver is shared with the kernel.
+$(BUILD)/piboot/pe_usbserial.c.o: $(XNU)/pexpert/arm/pe_usbserial.c $(XNU)/pexpert/pexpert/arm/usbserial.h
 	@mkdir -p $(dir $@)
 	$(BCC) $(BCFLAGS) -c $< -o $@
 

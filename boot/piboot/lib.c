@@ -1,6 +1,18 @@
 /* Minimal freestanding C library for PiBoot. ARMv6 has no divide instruction,
  * so number formatting avoids division. */
 #include "piboot.h"
+#include <pexpert/arm/usbserial.h>
+
+char piboot_log[PIBOOT_LOG_SIZE];
+uint32_t piboot_log_len;
+
+/* Console output: the UART, plus the log the kernel and USB console replay. */
+static void cons_putc(char c)
+{
+	uart_putc(c);
+	if (piboot_log_len < PIBOOT_LOG_SIZE)
+		piboot_log[piboot_log_len++] = c;
+}
 
 void *memcpy(void *dst, const void *src, size_t n)
 {
@@ -55,7 +67,7 @@ char *strlcpy_(char *dst, const char *src, size_t n)
 static void puts_(const char *s)
 {
 	while (*s)
-		uart_putc(*s++);
+		cons_putc(*s++);
 }
 
 static void put_hex(uint32_t v, int width)
@@ -65,7 +77,7 @@ static void put_hex(uint32_t v, int width)
 	for (int shift = 28; shift >= 0; shift -= 4) {
 		unsigned d = (v >> shift) & 0xf;
 		if (d || started || shift < width * 4) {
-			uart_putc(digits[d]);
+			cons_putc(digits[d]);
 			started = 1;
 		}
 	}
@@ -85,7 +97,7 @@ static void put_dec(uint32_t v)
 			d++;
 		}
 		if (d != '0' || started || i == 9) {
-			uart_putc(d);
+			cons_putc(d);
 			started = 1;
 		}
 	}
@@ -96,8 +108,8 @@ static void vprintf_(const char *fmt, va_list ap)
 	for (; *fmt; fmt++) {
 		if (*fmt != '%') {
 			if (*fmt == '\n')
-				uart_putc('\r');
-			uart_putc(*fmt);
+				cons_putc('\r');
+			cons_putc(*fmt);
 			continue;
 		}
 		int width = 0;
@@ -111,9 +123,9 @@ static void vprintf_(const char *fmt, va_list ap)
 		case 'p': puts_("0x"); put_hex(va_arg(ap, uint32_t), 8); break;
 		case 'u': put_dec(va_arg(ap, uint32_t)); break;
 		case 's': puts_(va_arg(ap, const char *)); break;
-		case 'c': uart_putc((char)va_arg(ap, int)); break;
-		case '%': uart_putc('%'); break;
-		default: uart_putc('?'); break;
+		case 'c': cons_putc((char)va_arg(ap, int)); break;
+		case '%': cons_putc('%'); break;
+		default: cons_putc('?'); break;
 		}
 	}
 }
@@ -134,5 +146,24 @@ void panic(const char *fmt, ...)
 	vprintf_(fmt, ap);
 	va_end(ap);
 	puts_("\r\n");
-	led_blink_forever(100000, 100000);	/* fast blink: PiBoot panicked */
+
+	/*
+	 * Make the log readable on the USB console too, then blink fast (5 Hz)
+	 * while servicing USB, forever.
+	 */
+	if (usb_powered &&
+	    usbser_init(BCM2835_USB_BASE, BCM2835_SYSTIMER_BASE + SYSTIMER_CLO) == 0) {
+		for (uint32_t i = 0; i < piboot_log_len; i++)
+			usbser_putc(piboot_log[i]);
+	}
+	uint32_t start = mmio_read(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO);
+	for (;;) {
+		usbser_poll();
+		uint32_t t = mmio_read(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO) - start;
+		if (t >= 200000) {
+			start += 200000;
+			t -= 200000;
+		}
+		led_set(t < 100000);
+	}
 }

@@ -12,6 +12,8 @@
 
 extern const uint8_t kernel_blob_start[], kernel_blob_end[];
 
+int usb_powered;
+
 #define ATAG_CORE	0x54410001u
 #define ATAG_CMDLINE	0x54410009u
 #define ATAG_NONE	0u
@@ -44,8 +46,10 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	if (mbox_get_arm_memory(&mem_base, &mem_size) != 0)
 		panic("mailbox: cannot read ARM memory size");
 	mbox_get_board_revision(&rev);
-	printf("ARM RAM %p-%p (%u MB), board revision %x\n", mem_base, mem_base + mem_size,
-	       mem_size >> 20, rev);
+	/* The kernel's USB console needs the OTG controller powered. */
+	usb_powered = mbox_power_on(MBOX_POWER_USB) == 0;
+	printf("ARM RAM %p-%p (%u MB), board revision %x, USB %s\n", mem_base,
+	       mem_base + mem_size, mem_size >> 20, rev, usb_powered ? "powered" : "unavailable");
 	if (mem_base != 0 || mem_size <= KERNEL_PHYS_BASE)
 		panic("unexpected memory layout");
 
@@ -55,8 +59,10 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	macho_load(kernel_blob_start, blob_size, ARM_KERNEL_VIRT_BASE, KERNEL_PHYS_BASE, &k);
 
 	uint32_t dt_phys = round_page(k.phys_end);
-	uint32_t dt_len = devtree_build((void *)dt_phys, 64 * 1024, KERNEL_PHYS_BASE,
-					mem_base + mem_size - KERNEL_PHYS_BASE, rev);
+	printf("Handing over to the kernel\n");
+	uint32_t dt_len = devtree_build((void *)dt_phys, 64 * 1024 + PIBOOT_LOG_SIZE, KERNEL_PHYS_BASE,
+					mem_base + mem_size - KERNEL_PHYS_BASE, rev,
+					piboot_log, piboot_log_len);
 	uint32_t ba_phys = round_page(dt_phys + dt_len);
 
 	boot_args *ba = (boot_args *)ba_phys;

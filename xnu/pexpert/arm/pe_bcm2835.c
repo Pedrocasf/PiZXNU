@@ -10,6 +10,7 @@
 void pe_arm_set_periph_base(uintptr_t vaddr);
 void pe_arm_led_set(int on);
 void pe_arm_delay_us(uint32_t us);
+uint32_t pe_arm_now_us(void);
 
 static uintptr_t periph_base;	/* virtual address of BCM2835_PERIPH_BASE */
 
@@ -55,4 +56,16 @@ pe_arm_delay_us(uint32_t us)
 	while (*clo - start < us)
 		;
 	dmb();
+}
+
+/* The 1 MHz system timer's low word. */
+uint32_t
+pe_arm_now_us(void)
+{
+	if (periph_base == 0)
+		return 0;
+	dmb();
+	uint32_t t = *reg(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO);
+	dmb();
+	return t;
 }

@@ -4,6 +4,7 @@
 #define MBOX(r)		(BCM2835_MBOX_BASE + (r))
 #define TAG_BOARD_REV	0x00010002u
 #define TAG_ARM_MEMORY	0x00010005u
+#define TAG_SET_POWER	0x00028001u
 #define REQUEST		0u
 #define RESPONSE_OK	0x80000000u
 
@@ -25,7 +26,8 @@ static int mbox_call(void)
 	}
 }
 
-static int mbox_get_tag(uint32_t tag, uint32_t nwords, uint32_t *out)
+/* Sends one tag; in[] (may be 0) is the request value, out[] receives the response. */
+static int mbox_tag(uint32_t tag, uint32_t nwords, const uint32_t *in, uint32_t *out)
 {
 	uint32_t i = 0;
 	mbox_buf[i++] = 0;			/* total size, filled below */
@@ -34,7 +36,7 @@ static int mbox_get_tag(uint32_t tag, uint32_t nwords, uint32_t *out)
 	mbox_buf[i++] = nwords * 4;		/* value buffer size */
 	mbox_buf[i++] = 0;			/* request code */
 	for (uint32_t w = 0; w < nwords; w++)
-		mbox_buf[i++] = 0;
+		mbox_buf[i++] = in ? in[w] : 0;
 	mbox_buf[i++] = 0;			/* end tag */
 	mbox_buf[0] = i * 4;
 	if (mbox_call() != 0)
@@ -47,7 +49,7 @@ static int mbox_get_tag(uint32_t tag, uint32_t nwords, uint32_t *out)
 int mbox_get_arm_memory(uint32_t *base, uint32_t *size)
 {
 	uint32_t v[2];
-	if (mbox_get_tag(TAG_ARM_MEMORY, 2, v) != 0)
+	if (mbox_tag(TAG_ARM_MEMORY, 2, 0, v) != 0)
 		return -1;
 	*base = v[0];
 	*size = v[1];
@@ -56,5 +58,16 @@ int mbox_get_arm_memory(uint32_t *base, uint32_t *size)
 
 int mbox_get_board_revision(uint32_t *rev)
 {
-	return mbox_get_tag(TAG_BOARD_REV, 1, rev);
+	return mbox_tag(TAG_BOARD_REV, 1, 0, rev);
+}
+
+/* Powers a VideoCore power domain on, waiting until it is stable. */
+int mbox_power_on(uint32_t device)
+{
+	uint32_t in[2] = { device, 3 };		/* bit 0: on, bit 1: wait */
+	uint32_t out[2];
+	if (mbox_tag(TAG_SET_POWER, 2, in, out) != 0)
+		return -1;
+	/* bit 0: now on; bit 1: no such device */
+	return (out[1] & 3) == 1 ? 0 : -1;
 }

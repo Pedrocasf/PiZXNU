@@ -19,4 +19,6 @@ make qemu                       # boot it interactively, serial on stdio (Ctrl-A
 make sdcard                     # build/sdcard/: firmware + kernel.img for a real Pi Zero
 ```
 
-For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md).
+For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
+console is available over the Pi Zero's "USB" port (it shows up as a serial
+port on your computer) and on the GPIO serial pins.
