@@ -249,22 +249,45 @@ when phase 5 starts.
      i386/PowerPC, but on ARM 0xFFFF4000 is above the 2 GB user limit, in
      the kernel's half. The pmap will provide it, as later ARM xnu does.
 
-   **The link needs 364 machine-dependent symbols**, which are the
+   **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
-   list in `build/xnu-undefined.txt`):
+   list in `build/xnu-undefined.txt`). 297 remain:
 
    | group | symbols | for example |
    |---|---|---|
-   | locks | 49 | `lck_mtx_*`, `lck_rw_*`, `lck_spin_*`, `usimple_lock*`, `hw_lock_*` |
+   | locks | ~~49~~ done | `lck_mtx_*`, `lck_rw_*`, `lck_spin_*`, `usimple_lock*`, `hw_lock_*` |
    | pmap and physical memory | 54 | `pmap_enter`, `pmap_create`, `pmap_switch`, `kvtophys`, `mem_size` |
    | threads and context switch | 48 | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return` |
-   | CPU, interrupts, preemption | 54 | `ml_set_interrupts_enabled`, `current_thread`, `_disable_preemption`, `cpu_number` |
-   | copy, string, atomics | 39 | `copyin`, `copyout`, `bcopy`, `memcpy`, `hw_atomic_*`, `OSCompareAndSwap` |
+   | CPU, interrupts (preemption done) | 51 | `ml_set_interrupts_enabled`, `current_thread`, `_disable_preemption`, `cpu_number` |
+   | copy, string (atomics done) | 24 | `copyin`, `copyout`, `bcopy`, `memcpy`, `hw_atomic_*`, `OSCompareAndSwap` |
    | time | 19 | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
    | compiler runtime | 9 | `__udivsi3`, `__divdi3`, ... (ARMv6 has no divide instruction) |
    | debugger (kdp) | 25 | `kdp_machine_*`, `Debugger` |
    | console and platform expert | 32 | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
    | BSD machine-dependent | 25 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+
+   **Locks (done).** `osfmk/arm/atomic.c` has the atomics (`hw_atomic_*`,
+   `hw_compare_and_store`, `OSCompareAndSwap`, with LDREX/STREX; the
+   64-bit ones with interrupts off, since plain ARMv6 lacks LDREXD), the
+   bit arrays (`setbit`, `ffsbit`, ...) and `hw_lock_*`. The early kernel
+   links it with `atomic_test.c`, and `make test` checks its 23 checks on
+   QEMU. `osfmk/arm/locks_arm.c` has the rest:
+   - preemption: a per-thread count, as on PowerPC; going back to 0 with
+     interrupts on takes an urgent AST (`ast_taken`).
+   - `usimple_lock` and `lck_spin`: `hw_lock` on the interlock word.
+   - `lck_mtx`: PowerPC's layout (owner | wait | interlock), a
+     compare-and-swap fast path, and the shared `lck_mtx_lock_wait` /
+     `lck_mtx_unlock_wakeup` for blocking and priority promotion.
+   - `lck_rw` and `lock_t`: the classic Mach algorithm under the interlock
+     bit, writers first by default; no spinning before sleeping, since on
+     one core the holder can't run while we spin.
+   - On one core a held spin lock means deadlock, so `hw_lock_to`'s
+     timeout counts spin iterations and only bounds how long it takes to
+     report the failure.
+   - Not implemented: `LCK_ATTR_DEBUG` (indirect locks with statistics);
+     every lock is direct. Machine start-up must set the current thread
+     (TPIDRPRW) before the first lock.
+   Mutex and rw-lock paths that block can't be tested until threads run.
 
 4. **BSD / IOKit / pexpert.** `bsd/arm` (signals, `sendsig`, `vmparam`),
    `libkern/arm` (atomics, OSByteOrder), the pexpert BCM2835 platform, and an

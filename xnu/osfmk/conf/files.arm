@@ -13,3 +13,5 @@ OPTIONS/fddi		optional fddi
 
 osfmk/arm/start.s		standard
 osfmk/arm/arm_init.c		standard
+osfmk/arm/atomic.c		standard
+osfmk/arm/locks_arm.c		standard

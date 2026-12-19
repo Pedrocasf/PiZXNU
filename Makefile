@@ -20,13 +20,14 @@ KLD      := $(TOOLS)/arm-apple-darwin10-ld
 KCFLAGS  := -arch armv6 -mno-thumb -mkernel -static -ffreestanding -nostdinc -fno-builtin \
             -fno-common -fno-stack-protector -msoft-float -O2 -g -Wall -Wextra \
             -Wno-unused-parameter -isystem $(CLANGINC) \
-            -I$(XNU)/osfmk -I$(XNU)/pexpert
+            -I$(XNU)/osfmk -I$(XNU)/pexpert -DPIZXNU_EARLY_KERNEL
 KLDFLAGS := -arch armv6 -static -e __start -pagezero_size 0 -image_base 0xC0001000 \
             -sectalign __TEXT __text 0x1000 -dead_strip -no_uuid
 
 EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
                      $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c \
-                     $(XNU)/pexpert/arm/pe_usbserial.c
+                     $(XNU)/pexpert/arm/pe_usbserial.c \
+                     $(XNU)/osfmk/arm/atomic.c $(XNU)/osfmk/arm/atomic_test.c
 EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
 
 # PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.

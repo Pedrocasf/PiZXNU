@@ -241,6 +241,20 @@ arm_init(boot_args *args)
 	    args->deviceTreeLength);
 	dt_dump_node((const uint8_t *)args->deviceTreeP, 1);
 
+#ifdef PIZXNU_EARLY_KERNEL
+	{
+		/* osfmk/arm/atomic.c, checked by atomic_test.c (early kernel only). */
+		extern int arm_atomic_selftest(unsigned int *failed);
+		unsigned int failed;
+		int checks = arm_atomic_selftest(&failed);
+
+		if (failed)
+			early_printf("atomics self-test: FAILED check %u of %u\n", failed, checks);
+		else
+			early_printf("atomics self-test: ok (%u checks)\n", checks);
+	}
+#endif
+
 	early_puts("Early boot done; stopping here until osfmk/arm can start Mach.\n");
 	early_puts("Heartbeat: ACT LED blinks at 1 Hz; twice a second once a USB host configures us.\n");
 	early_puts("Type here: characters echo back.\n");
