@@ -1,0 +1,18 @@
+######################################################################
+#
+#  PiZXNU: 32-bit ARM (ARMv6, BCM2835 / Raspberry Pi Zero).
+#  Derived from MASTER.i386: "intel" becomes "arm"; the x86-only
+#  features (hibernation, config_sleep, config_mca, config_vmx) are
+#  dropped, and config_dtrace stays off until there is ARM DTrace ISA code.
+#
+#  RELEASE	= [ arm mach libkerncpp config_kxld ]
+#  PROFILE	= [ RELEASE profile ]
+#  DEBUG	= [ RELEASE debug ]
+#  
+#  EMBEDDED	= [ arm mach libkerncpp ]
+#  DEVELOPMENT	= [ EMBEDDED ]
+#
+######################################################################
+
+machine		"arm"					# <arm>
+cpu		"arm"					# <arm>

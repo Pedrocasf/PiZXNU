@@ -6,8 +6,10 @@
 #define _OS_OSBYTEORDERARM_H
 
 #include <stdint.h>
-#include <arm/arch.h> /* for _ARM_ARCH_6 */
-#include <sys/_types/_os_inline.h>
+/* PiZXNU: 1504 has no <arm/arch.h> or <sys/_types/_os_inline.h>. */
+#if !defined(OS_INLINE)
+#define OS_INLINE	__DARWIN_OS_INLINE
+#endif
 
 /* Generic byte swapping functions. */
 

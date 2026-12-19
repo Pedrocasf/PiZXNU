@@ -1,0 +1,7 @@
+# PiZXNU: 32-bit ARM (BCM2835). BCM2835 platform expert pieces.
+
+OPTIONS/gprof			optional gprof
+
+pexpert/arm/pe_serial.c		standard
+pexpert/arm/pe_bcm2835.c	standard
+pexpert/arm/pe_usbserial.c	standard

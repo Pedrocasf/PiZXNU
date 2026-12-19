@@ -116,8 +116,11 @@ endif
 # default machine configuration for ppc = none at this time.
 # default machine configuration for i386 = none at this time.
 # default machine configuration for x86_64 = none at this time.
-# default machine configuration for arm = "S5L8900X".
+# default machine configuration for arm = "BCM2835" (PiZXNU: Raspberry Pi Zero;
+# Apple's internal makedefs used "S5L8900X").
 #
+export DEFAULT_ARM_MACHINE_CONFIG = BCM2835
+
 ifndef TARGET_CONFIGS_UC
 ifdef TARGET_CONFIGS
 	export TARGET_CONFIGS_UC := $(strip $(shell printf "%s" "$(TARGET_CONFIGS)" | $(TR) a-z A-Z))
@@ -171,12 +174,27 @@ CWARNFLAGS_STD = \
 	-Wshadow -Wcast-align -Wchar-subscripts -Winline \
 	-Wnested-externs -Wredundant-decls
 
+# PiZXNU: XNU 1504 was written for GCC 4.2 / early clang. Diagnostics that
+# newer clang added (or made errors by default) stay warnings instead of
+# breaking -Werror builds.
+CWARNFLAGS_CLANG_COMPAT = \
+	-Wno-error=deprecated-non-prototype -Wno-error=strict-prototypes \
+	-Wno-error=implicit-function-declaration -Wno-error=int-conversion \
+	-Wno-error=incompatible-function-pointer-types \
+	-Wno-error=unused-but-set-variable -Wno-error=unused-but-set-parameter \
+	-Wno-error=null-pointer-arithmetic -Wno-error=gnu-variable-sized-type-not-at-end
+CWARNFLAGS_STD += $(CWARNFLAGS_CLANG_COMPAT)
+
 export CWARNFLAGS ?= $(CWARNFLAGS_STD)
 
 CXXWARNFLAGS_STD = \
 	-Wall -Wno-format-y2k -W \
 	-Wpointer-arith -Wreturn-type -Wcast-qual -Wwrite-strings -Wswitch \
 	-Wcast-align -Wchar-subscripts -Wredundant-decls
+
+CXXWARNFLAGS_STD += -Wno-error=overloaded-virtual -Wno-error=extern-c-compat \
+	-Wno-error=unused-but-set-variable -Wno-error=deprecated-copy \
+	-Wno-error=null-pointer-arithmetic -Wno-error=undefined-var-template
 
 export CXXWARNFLAGS ?= $(CXXWARNFLAGS_STD)
 
@@ -185,7 +203,8 @@ export CXXWARNFLAGS ?= $(CXXWARNFLAGS_STD)
 # Setup for parallel sub-makes based on 2 times number of logical CPUs
 #
 ifndef MAKEJOBS
-export MAKEJOBS = --jobs=$(shell expr `/usr/sbin//sysctl -n hw.logicalcpu` \* 2)
+# PiZXNU: works on Linux (nproc) as well as Mac OS X (sysctl).
+export MAKEJOBS = --jobs=$(shell expr `nproc 2>/dev/null || /usr/sbin/sysctl -n hw.logicalcpu` \* 2)
 endif
 
 #
@@ -195,6 +214,10 @@ ARCH_FLAGS_PPC		  = -arch ppc
 ARCH_FLAGS_I386		  = -arch i386
 ARCH_FLAGS_X86_64	  = -arch x86_64
 ARCH_FLAGS_ARM		  = $($(addsuffix $(MACHINE_CONFIG),ARCH_FLAGS_ARM_))
+
+# PiZXNU: BCM2835 = Raspberry Pi Zero (ARM1176JZF-S, ARMv6).
+ARCH_FLAGS_ARM_BCM2835	  = -arch armv6
+MACHINE_FLAGS_BCM2835	  = -DBCM2835
 
 ARCH_FLAGS_ALL_PPC		= $(ARCH_FLAGS_PPC)
 ARCH_FLAGS_ALL_I386		= $(ARCH_FLAGS_I386)
@@ -241,13 +264,15 @@ export CFLAGS_I386 	= -Di386 -DI386 -D__I386__ \
 export CFLAGS_X86_64	= -Dx86_64 -DX86_64 -D__X86_64__ -DLP64 \
 				-DPAGE_SIZE_FIXED -mkernel
 export CFLAGS_ARM 	= -Darm -DARM -D__ARM__ -DPAGE_SIZE_FIXED \
-				-fno-strict-aliasing -fno-keep-inline-functions
+				-fno-strict-aliasing
 
 ifeq (-arch armv7,$(ARCH_FLAGS_ARM))
 CFLAGS_ARM		+= -mthumb
 endif
 ifeq (-arch armv6,$(ARCH_FLAGS_ARM))
-CFLAGS_ARM		+= -mthumb
+# PiZXNU: ARM mode on ARMv6. Thumb-1 can't reach CP15 or the banked
+# registers, and the early kernel (top-level Makefile) is built ARM-only too.
+CFLAGS_ARM		+= -mno-thumb
 endif
 ifeq (-arch armv5,$(ARCH_FLAGS_ARM))
 CFLAGS_ARM		+= -mno-thumb
@@ -288,6 +313,10 @@ export CFLAGS 	= $(CFLAGS_GEN) \
 # Default C++ flags
 #
 CXXFLAGS_GEN  = -fno-rtti -fno-exceptions -fcheck-new -fapple-kext
+
+# PiZXNU: 1504's C++ predates C++11 (register, empty unions, etc.); clang
+# defaults to gnu++17.
+export CXXFLAGS_ARM = -std=gnu++98
 
 CXXFLAGS      = $(CXXFLAGS_GEN) \
 		  $($(addsuffix $(ARCH_CONFIG),CXXFLAGS_)) \

@@ -30,6 +30,8 @@
 #include "IOKit/ppc/IOSharedLockImp.h"
 #elif defined (__i386__) || defined (__x86_64__)
 #include "IOKit/i386/IOSharedLockImp.h"
+#elif defined (__arm__)
+#include "IOKit/arm/IOSharedLockImp.h"
 #else
 #error architecture not supported
 #endif
