@@ -249,6 +249,7 @@ s/\$//g
 		printf "#define munge_wwwwl  NULL \n" > sysarg
 		printf "#define munge_wwwwlw  NULL \n" > sysarg
 		printf "#define munge_wwwwwl  NULL \n" > sysarg
+		printf "#define munge_wwwwwwll  NULL \n" > sysarg
 		printf "#define munge_wwwwwwlw  NULL \n" > sysarg
 		printf "#define munge_wsw  NULL \n" > sysarg
 		printf "#define munge_wws  NULL \n" > sysarg

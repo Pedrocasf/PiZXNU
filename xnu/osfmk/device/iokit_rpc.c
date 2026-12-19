@@ -560,6 +560,10 @@ ppnum_t IOGetLastPageNumber(void)
     for (idx = 0; idx < pmap_memory_region_count; idx++)
     {
 	lastPage = pmap_memory_regions[idx].end - 1;
+#elif __arm__
+    for (idx = 0; idx < 1; idx++)	/* one bank of RAM */
+    {
+	lastPage = (ppnum_t)atop(avail_end) - 1;
 #else
 #error arch
 #endif

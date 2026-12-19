@@ -1659,6 +1659,9 @@ unsigned char *getProcName(struct proc *proc) {
 #ifdef __ppc__
 #define TRAP_DEBUGGER __asm__ volatile("tw 4,r3,r3");
 #endif
+#ifdef __arm__
+#define TRAP_DEBUGGER __asm__ volatile("bkpt #0");
+#endif
 
 #define SANE_TRACEBUF_SIZE (8 * 1024 * 1024)
 

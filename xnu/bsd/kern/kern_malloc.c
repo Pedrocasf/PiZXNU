@@ -543,8 +543,15 @@ _MALLOC(
 	int		type,
 	int		flags)
 {
-	MDECL(size)	*mem;
-	size_t		memsize = sizeof (*mem);
+	/*
+	 * PiZXNU: was MDECL(size), a union with a variable-length array, which
+	 * clang rejects; same size: header + request, rounded to the header's
+	 * alignment.
+	 */
+	struct { struct _mhead hdr; } *mem;
+	size_t		memsize = (size + sizeof (struct _mhead) +
+			    __alignof__(struct _mhead) - 1) &
+			    ~(size_t)(__alignof__(struct _mhead) - 1);
 
 	if (type >= M_LAST)
 		panic("_malloc TYPE");

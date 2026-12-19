@@ -173,7 +173,8 @@ struct ioGMDData {
     unsigned int fPad;
 #endif
     upl_page_info_t fPageList[];
-    ioPLBlock fBlocks[];
+    // PiZXNU: "ioPLBlock fBlocks[];" removed: unused (getIOPLList() finds
+    // the blocks after fPageList), and clang rejects two flexible arrays.
 };
 
 #define getDataP(osd)	((ioGMDData *) (osd)->getBytesNoCopy())

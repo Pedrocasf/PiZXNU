@@ -212,25 +212,60 @@ when phase 5 starts.
      diagnostics are warnings, not errors. `-Wcast-align` stays visible
      because unaligned `ldrd`/`ldm` fault on ARMv6.
 
-   Objects built (`tools/xnu-make -k`): osfmk 130 (phase 2: 17), bsd 263
-   (29), libkern 22, security 21, pexpert 7, iokit 1, libsa 0. The 37
-   errors left:
+   **Status (2026-12-19, later): everything compiles; the build stops at
+   the `mach_kernel` link.** All seven components compile completely (osfmk
+   143 objects, bsd 270, iokit 53, libkern 43, libsa 1, pexpert 6,
+   security 19), `osfmk/arm/genassym.c` generates `assym.s`, and `start.s`
+   builds under XNU's own rules. What cleared the last errors:
+   - More `osfmk/arm` headers: `commpage/commpage.h`, `trap.h` (exception
+     numbers, CHUD hooks), `db_machdep.h` (MACH_KDB unsupported),
+     `chud/arm/chud_xnu_private.h`, `genassym.c`. `genassym.c` uses `%c0`
+     and starts each marker line with `@ `: clang prints immediates with
+     `#` and turns a leading `#` into ARM's `@` comment.
+   - `__arm__` branches in shared code: core-dump thread flavors
+     (`kern_core.c`), `bkpt` as `TRAP_DEBUGGER` (`kdebug.c`), `ARCHNAME
+     "arm"` (`OSKext.cpp`), last physical page from `avail_end`
+     (`iokit_rpc.c`), a direct call instead of an IPI on the single core
+     (`pmc.c`), and pthread/workqueue thread start-up (`pthread_synch.c`:
+     arguments in r0-r5 as later ARM xnu does, stack hint 0x2FE00000 below
+     iOS's shared cache at 0x30000000; both to check against iOS 4.2.1 in
+     phase 5).
+   - System calls: Apple's `__arm__` path in `makesyscalls.sh` already
+     uses no argument munging (Darwin ARM aligns 64-bit values to 4 bytes,
+     so the argument structs match the user's words); it lacked a NULL for
+     `munge_wwwwwwll`.
+   - `mach/arm/vm_types.h`: `vm_map_*` and `mach_vm_*` are 64-bit inside
+     the kernel, as on 1504's 32-bit i386 kernel, because 1504's shared code
+     assumes so. **Phase 5:** the iOS SDK makes `mach_vm_address_t` 32-bit
+     in user space before iOS 5.0, so the MIG wire types for `mach_vm_*`
+     must match iOS 4.2.1.
+   - Newer clang: the variable-length-array unions in `kern_malloc.c` and
+     `audit_bsd.c` compute the same size directly; an unused second
+     flexible array in `IOMemoryDescriptor.cpp` is gone; a null test of an
+     array in `OSRuntime.cpp` is dropped.
+   - Assembly says `.code 32`, not `.arm`: XNU's build defines `arm` as a
+     macro (`-Darm`, like `-Di386`).
+   - The commpage: 1504 maps it through each task's `vm_map`, as on
+     i386/PowerPC, but on ARM 0xFFFF4000 is above the 2 GB user limit, in
+     the kernel's half. The pmap will provide it, as later ARM xnu does.
 
-   | what | where |
-   |---|---|
-   | `arm/commpage/commpage.h`, `arm/trap.h` (`TRAP_DEBUGGER`), `arm/db_machdep.h`, `chud/arm/chud_xnu_private.h` | missing headers |
-   | `_MachineStateCount`, `thread_flavor_array` | thread state tables (`osfmk/arm/status.c`); `kern_core.c` also needs an ARM core-dump flavor list |
-   | `munge_wwwwwwll` and the `sysent` table | ARM syscall argument munging, which `makesyscalls.sh` selects for `__arm__` |
-   | `setup_wqthread`, `bsdthread_create`, stack hint | ARM workqueue/pthread thread setup in `pthread_synch.c` |
-   | `ARCHNAME` and the arch check | `OSKext.cpp` |
-   | cache-mode mapping (`#error arch`) | `device/iokit_rpc.c` |
-   | inter-processor call | `pmc/pmc.c` (uniprocessor: none needed) |
-   | `vm_*_wire_limit` sysctl size checks | `kern_sysctl.c`: the sysctl width disagrees with `vm_map_size_t` on ARM |
-   | variable-length arrays in structs, flexible array not at end, array-address bool | newer clang (`kern_malloc.c`, `audit_bsd.c`, `IOMemoryDescriptor.cpp`, `OSRuntime.cpp`) |
+   **The link needs 364 machine-dependent symbols**, which are the
+   implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
+   list in `build/xnu-undefined.txt`):
 
-   Not written yet, beyond the headers: every implementation file
-   (`locks_arm.c`, `pmap.c`, `machine_routines.c`, `cswitch.s`, the
-   exception vectors, `genassym.c` and so on).
+   | group | symbols | for example |
+   |---|---|---|
+   | locks | 49 | `lck_mtx_*`, `lck_rw_*`, `lck_spin_*`, `usimple_lock*`, `hw_lock_*` |
+   | pmap and physical memory | 54 | `pmap_enter`, `pmap_create`, `pmap_switch`, `kvtophys`, `mem_size` |
+   | threads and context switch | 48 | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return` |
+   | CPU, interrupts, preemption | 54 | `ml_set_interrupts_enabled`, `current_thread`, `_disable_preemption`, `cpu_number` |
+   | copy, string, atomics | 39 | `copyin`, `copyout`, `bcopy`, `memcpy`, `hw_atomic_*`, `OSCompareAndSwap` |
+   | time | 19 | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
+   | compiler runtime | 9 | `__udivsi3`, `__divdi3`, ... (ARMv6 has no divide instruction) |
+   | debugger (kdp) | 25 | `kdp_machine_*`, `Debugger` |
+   | console and platform expert | 32 | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
+   | BSD machine-dependent | 25 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+
 4. **BSD / IOKit / pexpert.** `bsd/arm` (signals, `sendsig`, `vmparam`),
    `libkern/arm` (atomics, OSByteOrder), the pexpert BCM2835 platform, and an
    IOKit platform expert driven by the device tree. Goal: `bsd_init` mounts

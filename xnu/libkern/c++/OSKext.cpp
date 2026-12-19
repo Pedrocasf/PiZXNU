@@ -3660,6 +3660,8 @@ finish:
 #define ARCHNAME "i386"
 #elif defined (__x86_64__)
 #define ARCHNAME "x86_64"
+#elif defined (__arm__)
+#define ARCHNAME "arm"
 #else
 #error architecture not supported
 #endif

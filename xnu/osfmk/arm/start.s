@@ -45,7 +45,7 @@
 #define SCTLR_XP	(1 << 23)
 
 	.syntax unified
-	.arm
+	.code	32		/* ARM state; not ".arm": XNU's build defines "arm" */
 	.text
 	.align	2
 	.globl	__start

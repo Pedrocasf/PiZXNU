@@ -81,6 +81,12 @@ int _NumCPUs( void )
 #define _COMM_PAGE32_AREA_USED		_COMM_PAGE_AREA_USED
 #define _COMM_PAGE32_START_ADDRESS	_COMM_PAGE_START_ADDRESS
 
+/* No Objective-C area in the commpage */
+#define _COMM_PAGE32_OBJC_SIZE		0ULL
+#define _COMM_PAGE32_OBJC_BASE		0ULL
+#define _COMM_PAGE64_OBJC_SIZE		0ULL
+#define _COMM_PAGE64_OBJC_BASE		0ULL
+
 /* No 64-bit commpage on ARMv6 */
 #define _COMM_PAGE64_BASE_ADDRESS	(-1)
 #define _COMM_PAGE64_AREA_LENGTH	(-1)

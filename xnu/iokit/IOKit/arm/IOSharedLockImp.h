@@ -42,7 +42,7 @@
 
 	.text
 	.align	2
-	.arm
+	.code	32		/* ARM state; not ".arm": XNU's build defines "arm" */
 
 	.globl	_ev_unlock
 	.globl	_IOSpinUnlock

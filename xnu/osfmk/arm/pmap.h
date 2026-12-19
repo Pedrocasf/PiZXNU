@@ -119,6 +119,9 @@ extern void		pmap_switch(pmap_t pmap);
 
 #define SUPERPAGE_NBASEPAGES	1	/* no superpages */
 
+/* Physical RAM the VM manages: [avail_start, avail_end) */
+extern pmap_paddr_t	avail_start, avail_end;
+
 extern addr64_t		kvtophys(vm_offset_t va);
 extern vm_offset_t	phystokv(pmap_paddr_t pa);
 

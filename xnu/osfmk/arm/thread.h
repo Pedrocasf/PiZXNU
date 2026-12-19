@@ -93,6 +93,9 @@ struct machine_thread {
 #endif
 };
 
+/* Size in words of each thread state flavor, indexed by flavor (status.c). */
+__private_extern__ unsigned int _MachineStateCount[];
+
 #define USER_REGS(th)		((th)->machine.upcb)
 #define	user_pc(th)		((th)->machine.upcb->pc)
 #define act_machine_state_ptr(th)	(thread_state_t)USER_REGS(th)

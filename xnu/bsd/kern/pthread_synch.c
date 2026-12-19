@@ -219,6 +219,12 @@ bsdthread_create(__unused struct proc *p, struct bsdthread_create_args  *uap, us
 	stackaddr = 0xF0000000;
 #elif defined(__i386__) || defined(__x86_64__)
 	stackaddr = 0xB0000000;
+#elif defined(__arm__)
+	/*
+	 * PiZXNU: user space ends at 2 GB on ARM; stay just below iOS's dyld
+	 * shared cache at 0x30000000. To check against iOS 4.2.1 (phase 5).
+	 */
+	stackaddr = 0x2FE00000;
 #else
 #error Need to define a stack address hint for this architecture
 #endif
@@ -340,6 +346,30 @@ bsdthread_create(__unused struct proc *p, struct bsdthread_create_args  *uap, us
 
 		thread_set_wq_state64(th, (thread_state_t)ts64);
 	}
+	}
+#elif defined(__arm__)
+	{
+	/*
+	 * PiZXNU: Set up ARM registers & function call: the six arguments of
+	 * _pthread_start in r0-r5, as later ARM xnu passes them to libpthread's
+	 * thread_start trampoline. To check against iOS 4.2.1 (phase 5).
+	 */
+		arm_thread_state_t state;
+		arm_thread_state_t *ts = &state;
+
+		bzero(ts, sizeof(*ts));
+		ts->pc = (uint32_t)p->p_threadstart;
+		ts->r[0] = (uint32_t)th_pthread;
+		ts->r[1] = (uint32_t)th_thport;
+		ts->r[2] = (uint32_t)user_func;
+		ts->r[3] = (uint32_t)user_funcarg;
+		ts->r[4] = (uint32_t)user_stacksize;
+		ts->r[5] = (uint32_t)uap->flags;
+		ts->sp = (uint32_t)((vm_offset_t)(th_stack - C_32_STK_ALIGN));
+
+		thread_set_wq_state32(th, (thread_state_t)ts);
+
+		thread_set_cthreadself(th, (uint64_t)th_pthread, isLP64);
 	}
 #else
 #error bsdthread_create  not defined for this architecture
@@ -994,6 +1024,12 @@ workqueue_addnewthread(struct workqueue *wq)
 	stackaddr = 0xF0000000;
 #elif defined(__i386__) || defined(__x86_64__)
 	stackaddr = 0xB0000000;
+#elif defined(__arm__)
+	/*
+	 * PiZXNU: user space ends at 2 GB on ARM; stay just below iOS's dyld
+	 * shared cache at 0x30000000. To check against iOS 4.2.1 (phase 5).
+	 */
+	stackaddr = 0x2FE00000;
 #else
 #error Need to define a stack address hint for this architecture
 #endif
@@ -2154,6 +2190,26 @@ setup_wqthread(proc_t p, thread_t th, user_addr_t item, int reuse_thread, struct
 		if ((reuse_thread != 0) && (ts64->rdi == (uint64_t)0))
 			panic("setup_wqthread: setting reuse thread with null pthread\n");
 		thread_set_wq_state64(th, (thread_state_t)ts64);
+	}
+#elif defined(__arm__)
+	{
+	/* PiZXNU: _pthread_wqthread's six arguments in r0-r5 (see bsdthread_create). */
+		arm_thread_state_t state;
+		arm_thread_state_t *ts = &state;
+
+		bzero(ts, sizeof(*ts));
+		ts->pc = (uint32_t)p->p_wqthread;
+		ts->r[0] = (uint32_t)(tl->th_stackaddr + PTH_DEFAULT_STACKSIZE + PTH_DEFAULT_GUARDSIZE);
+		ts->r[1] = (uint32_t)tl->th_thport;
+		ts->r[2] = (uint32_t)(tl->th_stackaddr + PTH_DEFAULT_GUARDSIZE);
+		ts->r[3] = (uint32_t)item;
+		ts->r[4] = (uint32_t)reuse_thread;
+		ts->r[5] = 0;
+		ts->sp = (uint32_t)((vm_offset_t)((tl->th_stackaddr + PTH_DEFAULT_STACKSIZE + PTH_DEFAULT_GUARDSIZE) - C_32_STK_ALIGN));
+
+		if ((reuse_thread != 0) && (ts->r[0] == 0))
+			panic("setup_wqthread: setting reuse thread with null pthread\n");
+		thread_set_wq_state32(th, (thread_state_t)ts);
 	}
 #else
 #error setup_wqthread  not defined for this architecture

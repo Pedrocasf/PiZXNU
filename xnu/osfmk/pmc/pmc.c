@@ -1014,6 +1014,10 @@ static void pmc_internal_reservation_broadcast(pmc_reservation_t reservation, vo
 				cpu_broadcast(&sync, (void (*)(uint32_t))action_func, (uint32_t)reservation);
 				action_func(reservation);
 			}
+#elif defined(__arm__)
+			/* PiZXNU: the BCM2835 has one core. */
+			(void)cores; (void)core_cnt;
+			action_func(reservation);
 #else
 #error pmc_reservation_interrupt needs an inter-processor method invocation mechanism for this architecture
 #endif

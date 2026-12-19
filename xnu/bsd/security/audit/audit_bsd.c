@@ -174,11 +174,16 @@ _audit_malloc(size_t size, au_malloc_type_t *type, int flags, const char *fn)
 _audit_malloc(size_t size, au_malloc_type_t *type, int flags)
 #endif
 {
-	union {
+	/*
+	 * PiZXNU: was a union with a variable-length array, which clang
+	 * rejects; same size: header + request, rounded to the header's
+	 * alignment.
+	 */
+	struct {
 	    struct mhdr	hdr;
-	    char mem[size + sizeof (struct mhdr)];
 	} *mem;
-	size_t	memsize = sizeof (*mem);
+	size_t	memsize = (size + sizeof (struct mhdr) +
+	    __alignof__(struct mhdr) - 1) & ~(size_t)(__alignof__(struct mhdr) - 1);
 
 	if (size == 0)
 		return (NULL);
