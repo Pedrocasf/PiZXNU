@@ -174,6 +174,63 @@ when phase 5 starts.
    BCM2835 interrupt controller and system timer for `rtclock`, `cpu_data`,
    and `machine_routines`. Goal: `kernel_bootstrap` gets as far as starting
    threads.
+
+   **Status (2026-12-19): the machine-dependent headers are in; the build
+   now stops at specific ARM pieces still to write.** 1504 still contains
+   the 32-bit PowerPC port, and its headers describe exactly the interface
+   1504's shared code expects, so `osfmk/arm` follows them:
+   - From `osfmk/ppc`, renamed: `locks.h`, `simple_lock.h`
+     (`usimple_lock()` stays a function, no PowerPC fast path),
+     `hw_lock_types.h`, `lock.h`, `io_map_entries.h`, `cpu_number.h`,
+     `task.h`, `ast_types.h`, `machine_cpu.h`, `machine_rpc.h`,
+     `cpu_affinity.h`; `machine_routines.h` without PowerPC's power and
+     clock-tuning calls.
+   - Written for ARM:
+     - `thread.h`: `struct arm_saved_state` in `arm_thread_state` order
+       (r0-r12, sp, lr, pc, cpsr, then far/fsr/exception), VFPv2 state, the
+       kernel context (r4-r11, sp, lr) at the top of each kernel stack
+       (`STACK_IKS`), and `machine.cthread_self` as Apple's own `__arm__`
+       branches in `kern/thread.c` and `kern/bsd_kern.c` expect.
+     - `cpu_data.h`: `current_thread()` in TPIDRPRW, which leaves TPIDRURO
+       for the user thread pointer.
+     - `pmap.h`: TTBCR.N = 1, so each user pmap has an 8 KB L1 for 0-2 GB
+       and the kernel's 16 KB L1 covers 2-4 GB; nG user mappings with 8-bit
+       ASIDs; 1 KB coarse L2 tables.
+     - `cpu_capabilities.h`: commpage at 0xFFFF4000 with the field offsets
+       of later ARM xnu. Whether iOS 4.2.1's libSystem uses the same
+       offsets is unverified (phase 5).
+     - `ast.h`, `sched_param.h`: empty.
+   - `mach/arm/thread_status.h`: xnu-4903's kernel-private (mostly arm64)
+     saved-state block removed; the public iOS thread states stay.
+   - Shared code: an ARM `OSBacktrace` (r7 frame chain); `libsa` skips the
+     prelinked-kext remap on ARM, as Apple's own `__arm__` guard there
+     intended; `vm_fault.c` and `vm_resident.c` no longer include PowerPC
+     headers unconditionally; `makesyscalls.sh` no longer relies on BSD
+     awk dropping `\(` (Debian's mawk keeps it).
+   - `makedefs`: `-Wcast-align`, `-Wcast-qual`, `-Wmismatched-tags`,
+     `-Wprivate-extern`, `-Wunused-parameter` and a few other newer-clang
+     diagnostics are warnings, not errors. `-Wcast-align` stays visible
+     because unaligned `ldrd`/`ldm` fault on ARMv6.
+
+   Objects built (`tools/xnu-make -k`): osfmk 130 (phase 2: 17), bsd 263
+   (29), libkern 22, security 21, pexpert 7, iokit 1, libsa 0. The 37
+   errors left:
+
+   | what | where |
+   |---|---|
+   | `arm/commpage/commpage.h`, `arm/trap.h` (`TRAP_DEBUGGER`), `arm/db_machdep.h`, `chud/arm/chud_xnu_private.h` | missing headers |
+   | `_MachineStateCount`, `thread_flavor_array` | thread state tables (`osfmk/arm/status.c`); `kern_core.c` also needs an ARM core-dump flavor list |
+   | `munge_wwwwwwll` and the `sysent` table | ARM syscall argument munging, which `makesyscalls.sh` selects for `__arm__` |
+   | `setup_wqthread`, `bsdthread_create`, stack hint | ARM workqueue/pthread thread setup in `pthread_synch.c` |
+   | `ARCHNAME` and the arch check | `OSKext.cpp` |
+   | cache-mode mapping (`#error arch`) | `device/iokit_rpc.c` |
+   | inter-processor call | `pmc/pmc.c` (uniprocessor: none needed) |
+   | `vm_*_wire_limit` sysctl size checks | `kern_sysctl.c`: the sysctl width disagrees with `vm_map_size_t` on ARM |
+   | variable-length arrays in structs, flexible array not at end, array-address bool | newer clang (`kern_malloc.c`, `audit_bsd.c`, `IOMemoryDescriptor.cpp`, `OSRuntime.cpp`) |
+
+   Not written yet, beyond the headers: every implementation file
+   (`locks_arm.c`, `pmap.c`, `machine_routines.c`, `cswitch.s`, the
+   exception vectors, `genassym.c` and so on).
 4. **BSD / IOKit / pexpert.** `bsd/arm` (signals, `sendsig`, `vmparam`),
    `libkern/arm` (atomics, OSByteOrder), the pexpert BCM2835 platform, and an
    IOKit platform expert driven by the device tree. Goal: `bsd_init` mounts

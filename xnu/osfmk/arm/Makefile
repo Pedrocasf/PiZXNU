@@ -12,13 +12,27 @@ include $(MakeInc_def)
 EXPORT_ONLY_FILES = \
 		    arch.h \
 		    asm.h \
-		    early_io.h
+		    ast.h \
+		    ast_types.h \
+		    cpu_affinity.h \
+		    cpu_capabilities.h \
+		    cpu_data.h \
+		    cpu_number.h \
+		    early_io.h \
+		    hw_lock_types.h \
+		    io_map_entries.h \
+		    lock.h \
+		    locks.h \
+		    machine_routines.h \
+		    pmap.h \
+		    simple_lock.h \
+		    thread.h
 
 INSTALL_MD_DIR = arm
 
 INSTALL_MD_LIST =
 
-INSTALL_MD_LCL_LIST =
+INSTALL_MD_LCL_LIST = cpu_capabilities.h
 
 INSTALL_KF_MD_LIST = arch.h asm.h
 

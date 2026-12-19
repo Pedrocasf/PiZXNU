@@ -85,7 +85,9 @@
 #include <kern/misc_protos.h>
 #include <zone_debug.h>
 #include <vm/cpm.h>
+#if defined(__ppc__)
 #include <ppc/mappings.h>		/* (BRINGUP) */
+#endif
 #include <pexpert/pexpert.h>	/* (BRINGUP) */
 
 #include <vm/vm_protos.h>

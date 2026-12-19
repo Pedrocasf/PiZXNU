@@ -89,7 +89,9 @@
 #include <kern/zalloc.h>
 #include <kern/misc_protos.h>
 
+#if defined(__ppc__)
 #include <ppc/proc_reg.h>
+#endif
 
 #include <vm/vm_fault.h>
 #include <vm/vm_map.h>

@@ -235,13 +235,13 @@ KLDBootstrap::readPrelinkedExtensions(
     * going to fail the boot, so these won't be cleaned up on error.
     */
     void                      * prelinkData             = NULL;  // see code
-    void                      * prelinkCopy             = NULL;  // see code
+    void                      * prelinkCopy __unused    = NULL;  // see code; unused without KXLD on ARM
     vm_size_t                   prelinkLength           = 0;
 #if !__LP64__ && !defined(__arm__)
     vm_map_offset_t             prelinkDataMapOffset    = 0;
 #endif
 
-    kern_return_t               mem_result              = KERN_SUCCESS;
+    kern_return_t               mem_result __unused     = KERN_SUCCESS;
 
     OSDictionary              * infoDict                = NULL;  // do not release
 
@@ -318,7 +318,7 @@ KLDBootstrap::readPrelinkedExtensions(
     prelinkData = (void *) prelinkTextSegment->vmaddr;
     prelinkLength = prelinkTextSegment->vmsize;
 
-#if !__LP64__
+#if !__LP64__ && !defined(__arm__)	/* matches prelinkDataMapOffset above */
     /* To enable paging and write/execute protections on the kext
      * executables, we need to copy them out of the booter-created
      * memory, reallocate that space with VM, then prelinkCopy them back in.

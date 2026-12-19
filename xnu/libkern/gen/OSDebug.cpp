@@ -298,6 +298,31 @@ pad:
 
     for ( ; frame_index < maxAddrs; frame_index++)
 	    bt[frame_index] = (void *) 0;
+#elif __arm__
+    /*
+     * PiZXNU: Apple's ARM ABI keeps the frame pointer in r7, and every
+     * frame starts with { saved r7, saved lr }.
+     */
+    vm_offset_t fp, next;
+    unsigned i = 0;
+
+    __asm__ volatile("mov %0, r7" : "=r" (fp));
+    for ( ; i < maxAddrs; i++) {
+	if (!(minstackaddr <= fp && fp + 8 <= maxstackaddr) || (fp & 3))
+	    break;
+	next = ((vm_offset_t *) fp)[0];
+	bt[i] = (void *) ((vm_offset_t *) fp)[1];
+	if (bt[i] == 0 || next <= fp || next - fp > 8 * 1024)	/* stacks grow down */
+	{
+	    i++;
+	    break;
+	}
+	fp = next;
+    }
+    frame = i;
+
+    for ( ; i < maxAddrs; i++)
+	    bt[i] = (void *) 0;
 #else
 #error arch
 #endif
