@@ -1,0 +1,9 @@
+######################################################################
+#BEGIN	Machine dependent Makefile fragment for arm
+######################################################################
+# PiZXNU: no -Werror during bring-up; warnings are reviewed, not fatal.
+CWARNFLAGS= $(filter-out -Wbad-function-cast, $(CWARNFLAGS_STD))
+
+######################################################################
+#END	Machine dependent Makefile fragment for arm
+######################################################################

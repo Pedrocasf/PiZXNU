@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs XNU's own build (xnu/Makefile) on Linux with the PiZXNU toolchain in
+# place of Xcode's xcrun-located tools. Extra arguments go to make, e.g.:
+#   tools/xnu-make exporthdrs
+#   tools/xnu-make                    # everything
+#   tools/xnu-make VERBOSE=YES
+# Objects go to build/xnu/{obj,dst,sym}.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+p="$root/tools/prefix/bin"
+t=arm-apple-darwin10
+export PATH="$p:$root/tools/host-bin:$PATH"
+export SRCROOT="$root/xnu" OBJROOT="$root/build/xnu/obj" \
+       DSTROOT="$root/build/xnu/dst" SYMROOT="$root/build/xnu/sym"
+export MIGCC="$p/$t-clang"
+mkdir -p "$OBJROOT" "$DSTROOT" "$SYMROOT"
+
+exec make -C "$root/xnu" \
+  TARGET_CONFIGS="${TARGET_CONFIGS:-development arm bcm2835}" \
+  MAKEJOBS="-j${JOBS:-$(nproc)}" \
+  XCRUN= SDKROOT=/ \
+  CC="$p/$t-clang" CXX="$p/$t-clang++" HOST_CC=cc \
+  MIG="$p/mig" MIGCC="$MIGCC" RELPATH="$root/tools/host-bin/relpath" \
+  SEG_HACK="$p/setsegname" KEXT_CREATE_SYMBOL_SET="$p/kextsymboltool" \
+  STRIP="$p/$t-strip" LIPO="$p/$t-lipo" LIBTOOL="$p/$t-libtool" NM="$p/$t-nm" \
+  UNIFDEF="$p/unifdef" DECOMMENT="$root/tools/host-bin/decomment" \
+  TAR=tar MD=true DSYMUTIL=true CTFCONVERT=true CTFMERGE=true CTFSCRUB=true \
+  "$@"

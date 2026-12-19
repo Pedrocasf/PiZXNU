@@ -1,0 +1,536 @@
+# PiZXNU porting plan
+
+Goal: run the iOS 4.2.1 kernel interface (XNU 1504.x, Darwin 10.4) on a
+Raspberry Pi Zero / Zero W, so that iOS 4.2.1's ARMv6 userland can later run
+on top of it.
+
+## Starting point
+
+| What | Status |
+| --- | --- |
+| iOS 4.2.1 kernel | `xnu-1504.58.28`. Apple never published this source. |
+| Base used here | `xnu-1504.15.3` (Mac OS X 10.6.8), the newest public 1504. The Mach, BSD, IOKit and libkern core is the same generation as iOS 4.2.1. |
+| ARM code in public 1504 | None. Apple left only build hooks: `ARCH_CONFIGS=ARM`, `ARCH_FLAGS_ARM_<SOC>`, image base `0xC0001000`, default SoC `S5L8900X`. |
+| What has to be written | `osfmk/arm`, `osfmk/mach/arm`, `bsd/arm`, `bsd/dev/arm`, `libkern/arm`, `pexpert/arm`, `iokit/IOKit/arm`, the `conf/*.arm` files and `config/*.arm.exports`, and a BCM2835 platform layer. |
+
+Hardware: BCM2835, ARM1176JZF-S (ARMv6K with VFPv2), 512 MB RAM shared with
+the VideoCore GPU. That is the same CPU core as the iPhone 3G and iPod touch 2G
+(Samsung S5L8900), which iOS 4.2.1 still supported, so its `armv6` binaries
+are the ones to target.
+
+## Toolchain
+
+Everything is built into `tools/prefix` by `tools/build-toolchain.sh`. Nothing
+is installed system-wide.
+
+- `clang` (system, LLVM 19) with `-target arm-apple-darwin10 -arch armv6`,
+  through the `arm-apple-darwin10-clang` wrapper
+- cctools-port + ld64 951.9: `as`, `ld`, `otool`, `nm`, `lipo`, `strip`
+- MIG from bootstrap_cmds-136
+- XNU host tools: `config`, `doconf`, `kextsymboltool`, `setsegname` (from
+  xnu-1699's `SETUP`), `unifdef`, `tcsh`; `relpath` and `decomment` live in
+  `tools/host-bin`
+- `qemu-system-arm` 9.2 with the `raspi0` machine
+
+## Boot chain
+
+```
+VideoCore firmware (bootcode.bin, start.elf)
+  -> kernel.img = PiBoot, loaded at 0x8000, ARM mode, MMU off
+       - UART and early console
+       - reads RAM size and the framebuffer from the mailbox
+       - opens a 3 s load window: a host can send a kernel (or a new PiBoot)
+         over the USB console or the UART instead (tools/piload, loader.c)
+       - builds an Apple-style flattened IODeviceTree for the BCM2835
+       - copies the Mach-O kernel to its physical load address
+       - fills an iOS ARM `boot_args` struct
+       - jumps to the kernel entry point: MMU off, r0 = &boot_args (physical)
+  -> mach_kernel __start (osfmk/arm/start.s)
+       - builds the first-level page table: 0xC0000000 -> physBase
+       - turns the MMU on, jumps to the virtual address, calls arm_init(boot_args)
+```
+
+PiBoot plays the part iBoot plays on an iPhone, so the kernel side stays
+close to what iOS 4.2.1 expects.
+
+`boot_args` (iOS ARM, revision 1, version 3 era):
+
+```c
+struct Boot_Video { uint32_t v_baseAddr, v_display, v_rowBytes, v_width, v_height, v_depth; };
+typedef struct boot_args {
+    uint16_t Revision, Version;
+    uint32_t virtBase;          /* 0xC0000000 */
+    uint32_t physBase;          /* where the kernel's first page sits in RAM */
+    uint32_t memSize;
+    uint32_t topOfKernelData;   /* physical end of kernel + device tree + boot_args */
+    struct Boot_Video Video;
+    uint32_t machineType;
+    void    *deviceTreeP;       /* virtual address */
+    uint32_t deviceTreeLength;
+    char     CommandLine[256];
+} boot_args;
+```
+
+## User-visible ABI to match iOS 4.2.1 (armv6)
+
+These have to be right before any iOS binary can run. Every item is a working
+assumption to check against real iOS 4.2.1 binaries (dyld, libSystem, launchd)
+when phase 5 starts.
+
+- System calls: `svc #0x80`; the number goes in `r12` (positive is BSD,
+  negative is a Mach trap, `0x80000000` is a machine-dependent call);
+  arguments in `r0`-`r6`, more on the stack; the carry flag set means `r0`
+  holds an errno.
+- Thread pointer: `TPIDRURO` (cp15 c13, c0, 3), which ARM1176 has.
+- Commpage at `0xFFFF4000`.
+- User address space below `0xC0000000`; the kernel above it.
+- 4 KB pages; ARMv6 short descriptors with `XP=1` and ASIDs.
+- `arm_thread_state` = r0-r12, sp, lr, pc, cpsr; VFP state = 32 single-precision
+  registers + fpscr.
+- Mach-O `CPU_TYPE_ARM`, `CPU_SUBTYPE_ARM_V6`.
+
+## Phases
+
+0. **Toolchain.** Done.
+1. **Early boot.** Done. PiBoot loader, a minimal `__start`, a UART console,
+   tested on QEMU `raspi0` (`make test`) and on a real Pi Zero on 2026-12-18:
+   the ACT LED heartbeat confirmed the kernel running at `0xC0000000` with
+   the MMU and caches on. Bring-up also has a polled USB serial console
+   (CDC-ACM on the OTG port, `pexpert/arm/pe_usbserial.c`), which worked on
+   the board the same day. It becomes an IOKit driver later.
+2. **Build system.** Make `make TARGET_CONFIGS="development arm bcm2835"` get
+   through configuration, header export and MIG; add the `MASTER.arm`,
+   `files.arm` and `Makefile.arm` files and the `mach/arm` headers. Then get
+   each component compiling one by one, stubbing out the machine-dependent
+   functions.
+
+   **Status (2026-12-18): configuration and header export work.**
+   `tools/xnu-make exporthdrs` finishes cleanly, and in `tools/xnu-make -k`
+   `doconf`/`config` generate a Makefile for all seven components. Then the
+   machine-independent sources compile until they reach an `osfmk/arm`
+   header phase 3 hasn't written yet. What made that possible:
+   - `makedefs/MakeInc.def`:
+     - `DEFAULT_ARM_MACHINE_CONFIG = BCM2835`.
+     - `ARCH_FLAGS_ARM_BCM2835 = -arch armv6`, `MACHINE_FLAGS_BCM2835 = -DBCM2835`.
+     - ARMv6 builds as ARM, not Thumb (`-mno-thumb`).
+     - C++ builds as `-std=gnu++98`.
+     - `MAKEJOBS` uses `nproc` where there is no `/usr/sbin/sysctl`.
+     - A short list of diagnostics that newer clang added stays warnings
+       (`-Wno-error=…`), not errors.
+     - The object dir `DEVELOPMENT_ARM` next to `DEVELOPMENT_ARM_BCM2835`
+       is upstream behaviour: the machine-independent header stage leaves
+       out the machine config.
+   - `{osfmk,bsd,iokit,libkern,libsa,pexpert,security}/conf/{MASTER,files,Makefile}.arm`:
+     - The i386 configurations, with `intel` → `arm`.
+     - DTrace and the x86-only options are dropped.
+     - No `-Werror` in the `.arm` fragments during bring-up.
+   - `doconf.csh` (all seven copies):
+     - Runs through `env -S csh -f`.
+     - Takes `config` from `PATH`.
+     - `tools/host-bin/vers_string` stands in for Apple's tool.
+   - `config/*.arm.exports`: the i386 symbol lists with the x86-only
+     symbols filtered out.
+   - `__arm__` branches in every `<machine/…>` dispatch header and in
+     `sys/cdefs.h`, `sys/fasttrap_impl.h` and `profiling/machine`.
+   - 4903-only includes taken out of the copied ARM headers.
+     `bsd/arm/types.h` is now the 1504 i386 file, since 1504's
+     machine-independent code expects a 64-bit `user_addr_t`.
+   - New small `osfmk/arm` headers: `arch.h`, `setjmp.h`, `machlimits.h`,
+     `machparam.h`, `vm_tuning.h`, `xpr.h`. Also `libsa/arm/types.h` and
+     `profiling/arm/profile-md.h`.
+
+   Where each component first stops (`JOBS=1 tools/xnu-make -k`):
+
+   | component | objects built | first error |
+   |---|---|---|
+   | osfmk | 17 / 143 | `machine/simple_lock.h`: no `arm/simple_lock.h` |
+   | bsd | 29 / 270 | `machine/locks.h`: no `arm/locks.h` |
+   | iokit | 3 / 53 | `machine/locks.h`: no `arm/locks.h` |
+   | libkern | 19 / 43 (+ kmod libs) | `machine/locks.h`: no `arm/locks.h` |
+   | libsa | 0 / 1 | `machine/locks.h`: no `arm/locks.h` |
+   | pexpert | 3 / 6 (all of `pexpert/arm`) | `machine/io_map_entries.h`: no `arm/io_map_entries.h` |
+   | security | 0 / 19 | `machine/locks.h`: no `arm/locks.h` |
+
+   Missing headers, by number of failed includes: `locks.h` 332,
+   `simple_lock.h` 109, `machine_routines.h` 8, `cpu_number.h` 5, `task.h` 3,
+   `io_map_entries.h` 3, `cpu_data.h`, `thread.h`, `cpu_capabilities.h` 1
+   each. Writing `locks.h` and `simple_lock.h` will unblock most files and
+   show the next layer.
+
+   `osfmk/arm/start.s` also waits on phase 3. Every `.s` depends on
+   `assym.s`, and `assym.s` is generated from `osfmk/arm/genassym.c`, which
+   doesn't exist yet. `osfmk/arm/arm_init.c` and the `pexpert/arm` files do
+   build under XNU's own build.
+
+   Still to come:
+   - The other dispatch headers whose `arm/` target doesn't exist yet:
+     `ast.h`, `ast_types.h`, `commpage.h`, `cpu_affinity.h`, `db_machdep.h`,
+     `machine_cpu.h`, `machine_rpc.h`, `pmap.h`, `sched_param.h`, `timer.h`,
+     `trap.h`, `chud`, `dis_tables.h`. All of them are phase 3 or 4.
+   - `libsyscall` and the user-only headers (`mach/vm_page_size.h`,
+     `System/arm/cpu_capabilities.h`) wait for phase 5.
+3. **osfmk/arm core.** Exception vectors, the `arm_saved_state` frame,
+   context switch, `pmap` for the ARMv6 MMU, locks (`ldrex`/`strex`), the
+   BCM2835 interrupt controller and system timer for `rtclock`, `cpu_data`,
+   and `machine_routines`. Goal: `kernel_bootstrap` gets as far as starting
+   threads.
+
+   **Status (2026-12-19): the machine-dependent headers are in; the build
+   now stops at specific ARM pieces still to write.** 1504 still contains
+   the 32-bit PowerPC port, and its headers describe exactly the interface
+   1504's shared code expects, so `osfmk/arm` follows them:
+   - From `osfmk/ppc`, renamed: `locks.h`, `simple_lock.h`
+     (`usimple_lock()` stays a function, no PowerPC fast path),
+     `hw_lock_types.h`, `lock.h`, `io_map_entries.h`, `cpu_number.h`,
+     `task.h`, `ast_types.h`, `machine_cpu.h`, `machine_rpc.h`,
+     `cpu_affinity.h`; `machine_routines.h` without PowerPC's power and
+     clock-tuning calls.
+   - Written for ARM:
+     - `thread.h`: `struct arm_saved_state` in `arm_thread_state` order
+       (r0-r12, sp, lr, pc, cpsr, then far/fsr/exception), VFPv2 state, the
+       kernel context (r4-r11, sp, lr) at the top of each kernel stack
+       (`STACK_IKS`), and `machine.cthread_self` as Apple's own `__arm__`
+       branches in `kern/thread.c` and `kern/bsd_kern.c` expect.
+     - `cpu_data.h`: `current_thread()` in TPIDRPRW, which leaves TPIDRURO
+       for the user thread pointer.
+     - `pmap.h`: TTBCR.N = 1, so each user pmap has an 8 KB L1 for 0-2 GB
+       and the kernel's 16 KB L1 covers 2-4 GB; nG user mappings with 8-bit
+       ASIDs; 1 KB coarse L2 tables.
+     - `cpu_capabilities.h`: commpage at 0xFFFF4000 with the field offsets
+       of later ARM xnu. Whether iOS 4.2.1's libSystem uses the same
+       offsets is unverified (phase 5).
+     - `ast.h`, `sched_param.h`: empty.
+   - `mach/arm/thread_status.h`: xnu-4903's kernel-private (mostly arm64)
+     saved-state block removed; the public iOS thread states stay.
+   - Shared code: an ARM `OSBacktrace` (r7 frame chain); `libsa` skips the
+     prelinked-kext remap on ARM, as Apple's own `__arm__` guard there
+     intended; `vm_fault.c` and `vm_resident.c` no longer include PowerPC
+     headers unconditionally; `makesyscalls.sh` no longer relies on BSD
+     awk dropping `\(` (Debian's mawk keeps it).
+   - `makedefs`: `-Wcast-align`, `-Wcast-qual`, `-Wmismatched-tags`,
+     `-Wprivate-extern`, `-Wunused-parameter` and a few other newer-clang
+     diagnostics are warnings, not errors. `-Wcast-align` stays visible
+     because unaligned `ldrd`/`ldm` fault on ARMv6.
+
+   **Status (2026-12-19, later): everything compiles; the build stops at
+   the `mach_kernel` link.** All seven components compile completely (osfmk
+   143 objects, bsd 270, iokit 53, libkern 43, libsa 1, pexpert 6,
+   security 19), `osfmk/arm/genassym.c` generates `assym.s`, and `start.s`
+   builds under XNU's own rules. What cleared the last errors:
+   - More `osfmk/arm` headers: `commpage/commpage.h`, `trap.h` (exception
+     numbers, CHUD hooks), `db_machdep.h` (MACH_KDB unsupported),
+     `chud/arm/chud_xnu_private.h`, `genassym.c`. `genassym.c` uses `%c0`
+     and starts each marker line with `@ `: clang prints immediates with
+     `#` and turns a leading `#` into ARM's `@` comment.
+   - `__arm__` branches in shared code: core-dump thread flavors
+     (`kern_core.c`), `bkpt` as `TRAP_DEBUGGER` (`kdebug.c`), `ARCHNAME
+     "arm"` (`OSKext.cpp`), last physical page from `avail_end`
+     (`iokit_rpc.c`), a direct call instead of an IPI on the single core
+     (`pmc.c`), and pthread/workqueue thread start-up (`pthread_synch.c`:
+     arguments in r0-r5 as later ARM xnu does, stack hint 0x2FE00000 below
+     iOS's shared cache at 0x30000000; both to check against iOS 4.2.1 in
+     phase 5).
+   - System calls: Apple's `__arm__` path in `makesyscalls.sh` already
+     uses no argument munging (Darwin ARM aligns 64-bit values to 4 bytes,
+     so the argument structs match the user's words); it lacked a NULL for
+     `munge_wwwwwwll`.
+   - `mach/arm/vm_types.h`: `vm_map_*` and `mach_vm_*` are 64-bit inside
+     the kernel, as on 1504's 32-bit i386 kernel, because 1504's shared code
+     assumes so. **Phase 5:** the iOS SDK makes `mach_vm_address_t` 32-bit
+     in user space before iOS 5.0, so the MIG wire types for `mach_vm_*`
+     must match iOS 4.2.1.
+   - Newer clang: the variable-length-array unions in `kern_malloc.c` and
+     `audit_bsd.c` compute the same size directly; an unused second
+     flexible array in `IOMemoryDescriptor.cpp` is gone; a null test of an
+     array in `OSRuntime.cpp` is dropped.
+   - Assembly says `.code 32`, not `.arm`: XNU's build defines `arm` as a
+     macro (`-Darm`, like `-Di386`).
+   - The commpage: 1504 maps it through each task's `vm_map`, as on
+     i386/PowerPC, but on ARM 0xFFFF4000 is above the 2 GB user limit, in
+     the kernel's half. The pmap will provide it, as later ARM xnu does.
+
+   **The link needed 364 machine-dependent symbols**, which are the
+   implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
+   list in `build/xnu-undefined.txt`). **All of them are now resolved and
+   the full `mach_kernel` links**; the groups are kept here for the record:
+
+   | group | symbols | for example |
+   |---|---|---|
+   | locks | ~~49~~ done | `lck_mtx_*`, `lck_rw_*`, `lck_spin_*`, `usimple_lock*`, `hw_lock_*` |
+   | pmap and physical memory | ~~54~~ done | `pmap_enter`, `pmap_create`, `pmap_switch`, `kvtophys`, `mem_size` |
+   | CPU, interrupts | ~~51~~ done | `ml_set_interrupts_enabled`, `current_thread`, `cpu_number`, `machine_idle`, `halt_all_cpus` |
+   | time | ~~19~~ done | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
+   | compiler runtime | ~~9~~ done | `__udivsi3`, `__divdi3`, `__cxa_atexit` (ARMv6 has no divide instruction) |
+   | copy, string | ~~11~~ done | `bcopy`, `memcpy`, `memset`, `strlen`, `_OSSwapInt16/32` |
+   | threads, context switch and exceptions | ~~36~~ done | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return`, `sleh_*` |
+   | copyin/copyout | ~~8~~ done | `copyin`, `copyout`, `copystr`, `copywithin` (direct for now; fault fixups later) |
+   | debugger (kdp) | ~~24~~ done | `kdp_machine_*`, `Debugger` |
+   | console and platform expert | ~~26~~ done | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
+   | BSD machine-dependent | ~~17~~ done | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+   | commpage | ~~2~~ done | `commpage_populate`, `commpage_set_timestamp` |
+
+   **Status (2026-12-19, later): the CPU, clock and run-time pieces are
+   in; 211 undefined symbols became 114.** What went in:
+   - `osfmk/arm/compiler_rt.c`: `/` and `%` for 32- and 64-bit integers
+     without a divide instruction (shift-subtract), signed wrappers, and
+     `__cxa_atexit`. ARMv6 has no hardware divide, and the kernel is
+     freestanding, so clang's calls had nowhere to go.
+   - `osfmk/arm/string.c`: `memcpy`, `memmove`, `memset`, `memcmp`, `bcmp`,
+     `bcopy`, `ovbcopy`, `bzero`, `strlen`, and external `_OSSwapInt16/32`.
+     Byte loops for now: ARMv6 faults on unaligned LDM/STRD.
+   - `osfmk/arm/bcm2835_timer.c`: the 1 MHz system timer's 64-bit CLO/CHI
+     counter, compare registers, and the ARM interrupt controller's
+     enable/disable/pending registers. `timer_test.c` checks compare 1 and
+     GPU IRQ 1 from the early kernel (17 checks on QEMU).
+   - `osfmk/arm/cpu.c` and `cpu_data_internal.h`: `cpu_data_master` for the
+     single core, CPU type/subtype (ARM/V6), processor mapping,
+     `cpu_info`/`cpu_control`, and the out-of-line `current_thread()` that
+     bsd/iokit (which do not see the inline) link against.
+   - `osfmk/arm/machine_routines.c`: CPSR interrupt state, `ast_pending`,
+     AST cause hooks, `machine_idle` (WFI with IRQs enabled), CPU count
+     and info, `ml_stack_remaining`, `halt_all_cpus`, and small glue
+     (`consider_machine_*`, `coredumpok`, `pmsControl` stub as the BCM2835
+     has no power stepping, `perfASTHook`, `debug_task`).
+   - `osfmk/arm/rtclock.c`, `etimer.c`, `conf.c`: absolute time is the
+     system timer's microseconds (timebase 1000/1), compare 1 is the event
+     timer interrupt, `setPop()` arms it, `timer_grab`/`timer_update` keep
+     the 32-bit hi/lo kernel timers coherent, and `gPEClockFrequencyInfo`
+     gives the sysctls plausible BCM2835 values. `rtclock_config()`
+     enables GPU IRQ 1 and calls `clock_timebase_init()`.
+   - Shared build fixes: bsd's `MASTER.arm` enables `config_fse` (the
+     security component already had `CONFIG_FSE=1`, so its `add_fsevent()`
+     calls had no definition), `vm_apple_protect.c` is in `files.arm`,
+     `mach_msg_destroy_from_kernel()` exists for the newer MIG's reply
+     error path, and `etext`/`sectPRELINKB`/`sectSizePRELINK` are filled
+     from the Mach-O header in `arm_vm_init()`.
+   - Note for reconfiguring: the bundled `config(8)` segfaults when it
+     rewrites an existing option header whose value changed (for example
+     `config_fse.h` going 0 to 1). Delete that generated header
+     (`build/xnu/obj/*/.../config_<option>.h`) before rebuilding; a fresh
+     build never hits it.
+
+   **Status (2026-12-19, later still): exceptions and threads are in;
+   114 undefined symbols became 77.** What went in:
+   - `osfmk/arm/vectors.s`: the one-page high-vector table (mapped at
+     0xFFFF0000 by `arm_exception_init()`), the exception prologues and the
+     full save/restore. Every vector stores lr/SPSR on the SVC stack with
+     `srsdb`, switches to SVC and decides from the saved CPSR whether the
+     interrupted context was user or kernel. User exceptions save r0-r12,
+     user sp/lr, pc and cpsr into `machine.uss` (`machine.upcb`) and run
+     the handler on a fresh kernel stack; kernel exceptions build an
+     `arm_saved_state` on the interrupted kernel stack and restore the
+     whole kernel state. lr is adjusted for IRQ (-4), prefetch abort (-4)
+     and data abort (-8), so the saved pc is the faulting instruction and
+     a handled fault retries.
+   - `osfmk/arm/cswitch.s`: `machine_switch_context` (saves r4-r11/sp/lr
+     at `machine.kstackptr` unless a continuation is supplied, loads the
+     new thread's state, sets current_thread and TPIDRURO),
+     `machine_load_context`, `call_continuation`, and the user-return tail
+     used by `thread_exception_return` / `thread_bootstrap_return`.
+   - `osfmk/arm/trap.c`: `arm_dispatch_exception` calling the
+     `sleh_undef`/`sleh_swi`/`sleh_abort`/`sleh_irq` hooks from trap.h;
+     the abort handler reads DFSR/DFAR (or IFSR/IFAR), applies
+     `arm_fast_fault()` and `vm_fault()`; the IRQ handler acknowledges the
+     BCM2835 system-timer interrupt through rtclock_intr(). ASTs are taken
+     on the way out (`arm_exception_check_ast`), which is the kernel
+     preemption point. `thread_syscall_return` stores r0 and returns.
+     SWI and undefined instructions panic until phase 5's syscall and VFP
+     work.
+   - `osfmk/arm/pcb.c`: machine_thread_create/destroy/state get/set for
+     ARM_THREAD_STATE, ARM_VFP_STATE and ARM_EXCEPTION_STATE,
+     `_MachineStateCount`, kernel stack attach/detach/handoff,
+     machine_switch_context/load_context wrappers that also switch pmap,
+     `act_thread_csave`/`catt`, the BSD thread helpers (entry point,
+     user stack, fork return registers, cthread self, wq state) and the
+     machine_task/inherit hooks.
+   - Object-name note: the vector file is `vectors.s`, not `exception.s`,
+     because `osfmk/kern/exception.c` already produces `exception.o`.
+
+   **Status (2026-12-19, kernel link): the full `mach_kernel` links and boots to
+   BSD init.** All 364 machine-dependent symbols are resolved;
+   `tools/xnu-make` produces `build/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel`
+   (armv6, 4.5 MB), `make full` embeds it in PiBoot as
+   `build/kernel.full.img`, and `make test-full` boots it on QEMU and checks
+   that it reaches Mach threads and BSD init. The QEMU boot milestones are:
+   - `arm_init()` runs the real start-up order: `cpu_bootstrap()`,
+     `PE_init_platform(FALSE)`, `printf_init()`/`panic_init()`,
+     `thread_bootstrap()`, `processor_bootstrap()`, `cpu_init()`,
+     `arm_vm_init()`, `arm_exception_init()`, `PE_create_console()` and
+     `machine_startup()` -> `kernel_bootstrap()`. `kernel_bootstrap()` runs
+     `vm_mem_bootstrap()`, `sched_init`, `ipc_bootstrap`, `machine_init`,
+     `clock_init`, `task_init`, `thread_init`, creates the kernel bootstrap
+     thread and switches to it through `load_context()`. That is the first
+     real ARM context switch and the first kernel thread
+     (`kernel_bootstrap_thread`) starts and runs its whole sequence.
+   - `PE_init_iokit()` now calls `StartIOKit()`. `IOLibInit()` and
+     `OSlibkernInit()` run the kernel's C++ constructors, the KLDBootstrap
+     constructor initializes `OSKext`, and IOKit creates the platform root.
+     `bsd_init()` starts (booter memory-map message, BSD copyright, MAC
+     framework, buffer headers).
+   - At this point it stopped in `IOPanicPlatform::start`:
+     `Unable to find driver for this platform: "RaspberryPi,Zero".`
+     The BCM2835 platform expert (with its CPU, interrupt-controller, timer
+     and device-tree binding) was the next piece; see the phase 4 status
+     below. The kernel is a working
+     multiprocessing (single-core) Mach with a working VM, scheduler,
+     exception handlers, timer and IOKit runtime underneath that.
+   What went in for the link and the boot:
+   - `pexpert/arm/pe_bootargs.c`, `pe_kprintf.c`, `pe_init.c`,
+     `pe_stubs.c`: `PE_state`, `PE_boot_args`, `kprintf`/`PE_init_kprintf`
+     (serial + USB console), `PE_init_platform`, the console hooks,
+     `PE_init_iokit -> StartIOKit`, the timebase callback, and stubs for the
+     video console and panic dialog.
+   - `osfmk/arm/kdp_machdep.c`: `Debugger()` and the KDP machine hooks. KDP
+     register/memory/debug support is not real yet; `Debugger()` prints and
+     returns so `panic()` reaches its halt loop.
+   - `bsd/dev/arm`: `conf.c` (cdevsw major 0 console and major 12 km; no
+     block devices yet), `cons.c`, `km.c` (from PowerPC), `kern_machdep.c`
+     (`grade_binary` accepts only armv6), `stubs.c` (direct copyin/copyout,
+     no fault fixups yet), `systemcalls.c` (`unix_syscall_return`) and
+     `unix_signal.c` (`machine_exception`; `sendsig` panics and `sigreturn`
+     returns EINVAL until phase 5).
+   - `osfmk/arm/commpage/commpage.c`: the commpage functions are stubs; the
+     page at 0xFFFF4000 is not populated yet.
+   - `osfmk/arm/arm_init.c`: the full start-up path above;
+     `machine_routines.c`: `machine_conf()`/`machine_startup()`; `pcb.c`:
+     `machine_set_current_thread()` points `init_thread` at
+     `cpu_data_master`.
+   - `vm_init.c`/`startup.c`: the `*_kprintf` step traces are enabled while
+     the port is being brought up; `trap.c` prints the faulting PC, LR, SP
+     and a frame-pointer backtrace for kernel aborts. `make test` still passes
+     (atomics 23, mmu 24, crt/string 51, timer/irq 17, piload).
+   Problems found and fixed while booting:
+   - The ARM C++ pointer-to-member-function is two words: word 0 is the
+     function address (non-virtual) or vtable byte offset (virtual), and bit 0
+     of word 1 marks "virtual". That is neither the GCC 2.95 kext layout nor
+     the Itanium `+1` scheme the generic `_ptmf2ptf` uses. Added an ARM branch
+     to `OSMetaClass.h`; without it `IOWorkLoop::_maintRequest` was passed to
+     `IOCommandGate` as its small vtable offset (0x8C) and called as an
+     address.
+   - The user L1 table and `pmap_tt_object` are now made when the first user
+     pmap is created, not in `pmap_init()`. `pmap_init()` runs before
+     `zone_init()`, and `task_init()` creates (and immediately discards) a
+     user map before any task exists; the old order reached
+     `kmem_alloc_contig() -> vm_map_wire() -> vm_fault_enter()` with
+     `current_task()` NULL.
+   - `vm_map_offset_t` is 64-bit in the kernel. After that change the build
+     did not rebuild all users (an old `vm_resident.o` had 32-bit argument
+     layout, so `pmap_enter` saw shifted arguments). A clean rebuild of
+     `build/xnu` fixed it; assume header changes may need `rm -rf build/xnu`.
+   - PiBoot's device tree now carries `interrupt-controller`, `#interrupt-cells`,
+     `AAPL,phandle` and per-device `interrupt-parent`. Without them IOKit's
+     `IODTMapOneInterrupt` either looped forever or dereferenced a null
+     interrupt parent.
+   - `xnu/config/Makefile` now refers to the source export lists through
+     `$(SRCROOT)/config`. Symbolset generation still reports 42 names from
+     the Intel/PPC/Apple lists that do not exist in the ARM kernel (mostly
+     unsupported machine functions and C1 complete-object constructor
+     aliases). `mach_kernel` is produced and boots; the symbol sets are not
+     needed for this stage.
+   **Locks (done).** `osfmk/arm/atomic.c` has the atomics (`hw_atomic_*`,
+   `hw_compare_and_store`, `OSCompareAndSwap`, with LDREX/STREX; the
+   64-bit ones with interrupts off, since plain ARMv6 lacks LDREXD), the
+   bit arrays (`setbit`, `ffsbit`, ...) and `hw_lock_*`. The early kernel
+   links it with `atomic_test.c`, and `make test` checks its 23 checks on
+   QEMU. `osfmk/arm/locks_arm.c` has the rest:
+   - preemption: a per-thread count, as on PowerPC; going back to 0 with
+     interrupts on takes an urgent AST (`ast_taken`).
+   - `usimple_lock` and `lck_spin`: `hw_lock` on the interlock word.
+   - `lck_mtx`: PowerPC's layout (owner | wait | interlock), a
+     compare-and-swap fast path, and the shared `lck_mtx_lock_wait` /
+     `lck_mtx_unlock_wakeup` for blocking and priority promotion.
+   - `lck_rw` and `lock_t`: the classic Mach algorithm under the interlock
+     bit, writers first by default; no spinning before sleeping, since on
+     one core the holder can't run while we spin.
+   - On one core a held spin lock means deadlock, so `hw_lock_to`'s
+     timeout counts spin iterations and only bounds how long it takes to
+     report the failure.
+   - Not implemented: `LCK_ATTR_DEBUG` (indirect locks with statistics);
+     every lock is direct. Machine start-up must set the current thread
+     (TPIDRPRW) before the first lock.
+   Mutex and rw-lock paths that block can't be tested until threads run.
+
+   **pmap (done).** `osfmk/arm/pmap.c`, with CP15 helpers in `proc_reg.h`
+   and cache maintenance in `caches.c`:
+   - Layout: user space 0-2 GB through TTBR0 (TTBCR.N = 1, an 8 KB table
+     per pmap, non-global entries with 8-bit ASIDs); the kernel through
+     TTBR1, which is start.s's boot table. All of RAM stays mapped at
+     0xC0000000 with 1 MB sections (the "RAM window"), so `phystokv()`
+     reaches every page and page tables need no mappings of their own.
+     kernel_map is the space from the end of the window to the early I/O
+     window at 0xF0000000 (about 336 MB with 432 MB of RAM); its coarse
+     tables are allocated at boot. The top megabyte holds the high vectors
+     and the commpage (`pmap_map_high_page`).
+   - Coarse tables come four to a page, one page per aligned 4 MB group.
+     Nesting (the shared region) shares a group's tables, so it works in
+     4 MB units (`pmap_nesting_size_min`).
+   - Reference/modify are emulated for user mappings: not referenced means
+     no access, writable but not modified means read-only, and the abort
+     handler is to call `arm_fast_fault()` before `vm_fault()`. Kernel and
+     wired mappings are not emulated.
+   - pv entries for kernel mappings are static (one per kernel_map page), so
+     kernel `pmap_enter()` never allocates; user ones come from a zone.
+   - ASIDs: 255, with a generation counter; when they run out the TLB is
+     flushed and pmaps get new ones as they next run.
+   - `arm_vm_init(boot_args *)` sets it all up; machine start-up must call
+     it with a current thread set (the pmap lock needs one).
+   - The early kernel's `mmu_test.c` checks on QEMU what this relies on: the
+     TTBCR split, every access-permission encoding for privileged and user
+     accesses (LDRT/STRT), the no-access and read-only states of the
+     emulation, ASIDs across `pmap_switch`'s sequence, the all-fault TTBR0
+     table, and high vectors. It found that TTBCR must split before TTBR0
+     changes, or TTBR0 briefly translates the kernel. QEMU doesn't enforce
+     XN before ARMv7, so XN is reported ("XN enforced" on real hardware)
+     rather than required.
+
+4. **BSD / IOKit / pexpert.** `bsd/arm` (signals, `sendsig`, `vmparam`),
+   `libkern/arm` (atomics, OSByteOrder), the pexpert BCM2835 platform, and an
+   IOKit platform expert driven by the device tree. Goal: `bsd_init` mounts
+   an HFS+ ramdisk root.
+
+   **Status (2026-12-19, later): the platform expert starts and `bsd_init`
+   reaches the root-device wait.**
+   - `BCM2835PlatformExpert` (`iokit/Drivers/platform/drvBCM2835PlatformExpert`,
+     a subclass of `IODTPlatformExpert`) matches the `RaspberryPi,Zero` root
+     through a new `gIOKernelConfigTables` personality, so
+     `IOPanicPlatform` no longer matches. `IODTPlatformExpert` publishes the
+     device tree. `start()` also publishes the `IORTC` resource, so
+     `IOKitInitializeTime()` does not spend 30 seconds waiting for an RTC
+     that does not exist.
+   - `bsd/dev/arm/conf.c` now has 64 cdevsw/bdevsw majors and a matching
+     `chrtoblktab`. With only 16 majors, `ptmx_init()` and `bpf_init()`
+     could not allocate majors; `loopattach()` then called `bpfattach()`
+     with a NULL lock and faulted.
+   - Exception exits now take ASTs only when the exception came from user
+     mode. Taking `AST_ALL` on a kernel-mode exception can block with
+     `thread_exception_return` as the continuation; on a kernel thread that
+     has no user state this appeared as a "user" prefetch abort at pc 0.
+     `_arm_return_to_user` now checks `machine.upcb` and panics with a
+     backtrace if a kernel thread ever takes that path.
+   - The boot now gets through `bsd_bufferinit` (2211 buffer headers),
+     `mbinit` (27 MB), `bsd_autoconf`/`kminit`, `ptmx_init`, `bpf_init` and
+     `loopattach`. It then stops in `IOFindBSDRoot` waiting for an `IOMedia`
+     service with `Content = Apple_HFS`. The next pieces are a block-storage
+     or `IOMedia` provider plus an HFS+ root image. `IOFindBSDRoot` already
+     knows the `rd=mdX` path through a `/chosen/memory-map` `RAMDisk`
+     property, so a PiBoot-provided ramdisk is the shortest route to a
+     mounted root. The platform expert still needs real CPU,
+     interrupt-controller and timer provider classes, and phase 5's syscall
+     and commpage work is still outstanding.
+   - `make test-full` now also checks
+     `bsd_autoconf: calling kminit`; `make test` remains green (atomics 23,
+     mmu 24, crt/string 51, timer/irq 17, piload).
+5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
+   thread state, the commpage, then running dyld and launchd from an iOS
+   4.2.1 `armv6` root filesystem.
+6. **Drivers.** SD (SDHOST/EMMC), USB (DWC OTG), framebuffer through the
+   mailbox, input. iOS's own drivers (IOMobileFramebuffer, multitouch, and so
+   on) need compatible replacements; that is beyond the kernel.
+7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so
+   that drivers don't need a separate loader.
+
+## Legal note
+
+The XNU code is APSL 2.0 (see `xnu/APPLE_LICENSE`). This repository holds only
+Apple's public source and new code. iOS 4.2.1 userland binaries are
+Apple's copyrighted software, and nothing from them is ever committed here.

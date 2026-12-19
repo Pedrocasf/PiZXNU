@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for Apple's vers_string(1): the SCCS-style version tag that
+# XNU's conf/tools Makefiles stamp into doconf.
+echo "@(#)PROGRAM:${1:-unknown}  PROJECT:xnu-1504.15.3  DEVELOPER:$(id -un)  BUILT:$(date)"

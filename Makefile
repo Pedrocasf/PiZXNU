@@ -1,0 +1,136 @@
+# PiZXNU top-level build.
+#
+#   make early   PiBoot + the early-boot ARM kernel -> build/kernel.img, build/piboot.elf
+#   make qemu    boot build/piboot.elf on QEMU's raspi0 (serial on stdio; Ctrl-A X quits)
+#   make test    boot it headless and check the serial log (boot/qemu-smoke.sh),
+#                then send kernels into PiBoot's load window (boot/qemu-piload.sh)
+#   make sdcard  build/sdcard/: everything for the FAT boot partition of a real Pi Zero
+#   make full    build the real XNU mach_kernel (tools/xnu-make) and a PiBoot image
+#                with it embedded -> build/kernel.full.img
+#   make test-full  boot that full kernel on QEMU and check it reaches Mach threads
+#
+# The early kernel is built straight from its xnu sources here; `make full` uses
+# the full XNU build in xnu/.
+
+TOOLS    := $(CURDIR)/tools/prefix/bin
+BUILD    := $(CURDIR)/build
+XNU      := $(CURDIR)/xnu
+CLANGINC := $(shell clang -print-resource-dir)/include
+
+# Kernel: armv6 Mach-O, ARM (not Thumb) instructions.
+KCC      := $(TOOLS)/arm-apple-darwin10-clang
+KLD      := $(TOOLS)/arm-apple-darwin10-ld
+KCFLAGS  := -arch armv6 -mno-thumb -mkernel -static -ffreestanding -nostdinc -fno-builtin \
+            -fno-common -fno-stack-protector -msoft-float -O2 -g -Wall -Wextra \
+            -Wno-unused-parameter -isystem $(CLANGINC) \
+            -I$(XNU)/osfmk -I$(XNU)/pexpert -DPIZXNU_EARLY_KERNEL
+KLDFLAGS := -arch armv6 -static -e __start -pagezero_size 0 -image_base 0xC0001000 \
+            -sectalign __TEXT __text 0x1000 -dead_strip -no_uuid
+
+EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
+                     $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c \
+                     $(XNU)/pexpert/arm/pe_usbserial.c \
+                     $(XNU)/osfmk/arm/atomic.c $(XNU)/osfmk/arm/atomic_test.c \
+                     $(XNU)/osfmk/arm/mmu_test.c \
+                     $(XNU)/osfmk/arm/compiler_rt.c $(XNU)/osfmk/arm/string.c \
+                     $(XNU)/osfmk/arm/crt_test.c \
+                     $(XNU)/osfmk/arm/bcm2835_timer.c $(XNU)/osfmk/arm/timer_test.c
+EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
+
+# PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.
+BCC      := clang --target=armv6kz-none-eabi -mcpu=arm1176jzf-s -marm -mfloat-abi=soft
+BCFLAGS  := -ffreestanding -nostdlib -fno-builtin -O2 -g -Wall -Wextra -I$(XNU)/pexpert
+PIBOOT_SRCS := $(wildcard boot/piboot/*.c) boot/piboot/start.S
+PIBOOT_OBJS := $(patsubst boot/piboot/%,$(BUILD)/piboot/%.o,$(PIBOOT_SRCS)) \
+               $(BUILD)/piboot/pe_usbserial.c.o
+
+QEMU     := $(TOOLS)/qemu-system-arm
+
+# Full XNU mach_kernel (built by tools/xnu-make, not by this Makefile's early rules).
+XNU_FULL_KERNEL := $(BUILD)/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel
+FULL_PIBOOT_ELF := $(BUILD)/piboot_full.elf
+FULL_KERNEL_IMG := $(BUILD)/kernel.full.img
+
+# Raspberry Pi GPU firmware for the SD card. Broadcom's licence allows
+# redistribution with LICENCE.broadcom, which goes on the card too.
+FW_TAG   := 1.20260915
+FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boot
+FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
+FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
+
+.PHONY: all early qemu test sdcard full test-full clean
+all: early
+early: $(BUILD)/kernel.img
+
+$(BUILD)/early/%.s.o: $(XNU)/%.s
+	@mkdir -p $(dir $@)
+	$(KCC) $(KCFLAGS) -x assembler-with-cpp -c $< -o $@
+
+$(BUILD)/early/%.c.o: $(XNU)/%.c $(wildcard $(XNU)/pexpert/pexpert/arm/*.h) $(XNU)/osfmk/arm/early_io.h
+	@mkdir -p $(dir $@)
+	$(KCC) $(KCFLAGS) -c $< -o $@
+
+$(BUILD)/mach_kernel.early: $(EARLY_KERNEL_OBJS)
+	$(KLD) $(KLDFLAGS) -o $@ $^ 2>&1 | grep -v 'directory not found for option' || true
+	@test -f $@
+
+$(BUILD)/piboot/%.c.o: boot/piboot/%.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -c $< -o $@
+
+# The USB console driver is shared with the kernel.
+$(BUILD)/piboot/pe_usbserial.c.o: $(XNU)/pexpert/arm/pe_usbserial.c $(XNU)/pexpert/pexpert/arm/usbserial.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -c $< -o $@
+
+$(BUILD)/piboot/%.S.o: boot/piboot/%.S
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -c $< -o $@
+
+$(BUILD)/piboot/kernel_blob.o: boot/piboot/kernel_blob.S $(BUILD)/mach_kernel.early
+	$(BCC) $(BCFLAGS) -DKERNEL_FILE='"$(BUILD)/mach_kernel.early"' -c $< -o $@
+
+$(BUILD)/piboot.elf: $(filter-out %/kernel_blob.S.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/kernel_blob.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.img: $(BUILD)/piboot.elf
+	llvm-objcopy -O binary $< $@
+
+qemu: $(BUILD)/kernel.img
+	$(QEMU) -M raspi0 -kernel $(BUILD)/piboot.elf -serial mon:stdio -display none
+
+test: $(BUILD)/kernel.img
+	boot/qemu-smoke.sh
+	boot/qemu-piload.sh
+
+# The full XNU kernel. Always run tools/xnu-make (incremental) so header/source
+# changes reach mach_kernel; then rebuild the PiBoot image that embeds it.
+full:
+	tools/xnu-make
+	$(MAKE) $(FULL_KERNEL_IMG)
+
+$(BUILD)/piboot/kernel_blob_full.o: boot/piboot/kernel_blob.S $(XNU_FULL_KERNEL)
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DKERNEL_FILE='"$(XNU_FULL_KERNEL)"' -c $< -o $@
+
+$(FULL_PIBOOT_ELF): $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o
+
+$(FULL_KERNEL_IMG): $(FULL_PIBOOT_ELF)
+	llvm-objcopy -O binary $< $@
+
+test-full: full
+	boot/qemu-full.sh
+
+$(FW_CACHE)/%:
+	@mkdir -p $(FW_CACHE)
+	curl -fsSL $(FW_URL)/$* -o $@.tmp && mv $@.tmp $@
+
+sdcard: $(BUILD)/kernel.img $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	rm -rf $(BUILD)/sdcard && mkdir -p $(BUILD)/sdcard
+	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
+	   $(BUILD)/kernel.img $(BUILD)/sdcard/
+	@echo "SD card boot files in $(BUILD)/sdcard; see docs/REAL_HARDWARE.md"
+
+clean:
+	rm -rf $(BUILD)

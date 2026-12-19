@@ -1,0 +1,46 @@
+######################################################################
+#
+#  PiZXNU: 32-bit ARM (ARMv6, BCM2835 / Raspberry Pi Zero).
+#  Derived from MASTER.i386: "intel" becomes "arm"; the x86-only
+#  features (hibernation, config_sleep, config_mca, config_vmx) are
+#  dropped, and config_dtrace stays off until there is ARM DTrace ISA code.
+#
+#  BASE =        [ arm mach medium vol pst gdb kernobjc fixpri simple_clock mdebug kernserv driverkit uxpr kernstack ipc_compat ipc_debug sysv_sem sysv_msg sysv_shm audit panic_info config_imageboot config_workqueue psynch ]
+#  FILESYS =     [ devfs revfs hfs journaling fdesc config_fse quota namedstreams fifo union config_volfs config_hfs_trim hfs_compression config_imgsrc_access ]
+#  NETWORKING =  [ inet inet6 compat_oldsock tcpdrop_synfin bpfilter ipdivert ipfirewall ipv6firewall ipfw2 dummynet traffic_mgt sendfile netmibs bond vlan gif stf zlib randomipid ifnet_input_chk config_mbuf_jumbo ipflow pkt_priority if_bridge ]
+#  NFS =         [ nfsclient nfsserver ]
+#  VPN =         [ ipsec ]
+#  RELEASE =     [ BASE NETWORKING NFS VPN FILESYS libdriver ]
+#  PROFILE =     [ RELEASE profile ]
+#  DEBUG =       [ BASE NETWORKING NFS VPN FILESYS libdriver_g debug xpr_debug mach_assert pf pflog ]
+#  EMBEDDED_BASE =	[ arm mach bsmall vol pst gdb kernobjc fixpri simple_clock mdebug kernserv driverkit uxpr kernstack ipc_compat ipc_debug sysv_sem sysv_msg sysv_shm audit panic_info config_imageboot config_workqueue psynch ]
+#  EMBEDDED_FILESYS =	[ devfs hfs journaling fdesc fifo config_fse ]
+#  EMBEDDED_NET =	[ inet compat_oldsock tcpdrop_synfin bpfilter config_mbuf_noexpand ]
+#  EMBEDDED =		[ EMBEDDED_BASE EMBEDDED_NET VPN EMBEDDED_FILESYS libdriver no_printf_str no_kprintf_str no_kdebug ]
+#  DEVELOPMENT =	[ EMBEDDED_BASE EMBEDDED_NET NFS VPN EMBEDDED_FILESYS libdriver netmibs development mach_assert ]
+#
+######################################################################
+
+machine		"arm"					# <arm>
+cpu		"arm"					# <arm>
+
+makeoptions	CCONFIGFLAGS = "-g -O2 -fno-omit-frame-pointer"	# <gdb>
+makeoptions	CCONFIGFLAGS = "-O2"				# <!gdb>
+
+options		GDB		# GNU kernel debugger		# <gdb>
+options		DEBUG		# general debugging code	# <debug>
+options		SHOW_SPACE	# print size of structures	# <debug>
+options		EVENTMETER	# event meter support		# <debug>
+options		UXPR		# user-level XPR package	# <uxpr>
+config		mach_kernel	swap generic			# <mach>
+
+options		EVENT						# <event>
+
+
+options		CONFIG_MACF			# Mandatory Access Control Framework
+options		CONFIG_MACF_SOCKET_SUBSET	# MAC socket subest (no labels)
+options		CONFIG_AUDIT			# Kernel auditing
+options		CONFIG_APP_PROFILE=0
+options		CONFIG_CODE_DECRYPTION
+
+pseudo-device	vol						# <vol>

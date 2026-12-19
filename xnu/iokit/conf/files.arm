@@ -1,0 +1,5 @@
+# PiZXNU: 32-bit ARM (BCM2835). iokit/Kernel/arm (IOSharedLock, IOAsmSupport) arrives with phase 3.
+
+iokit/Kernel/IOPMrootDomain.cpp    				optional iokitcpp
+
+iokit/Drivers/platform/drvBCM2835PlatformExpert/BCM2835PlatformExpert.cpp	optional iokitcpp

@@ -1,1 +1,30 @@
 # PiZXNU
+
+A port of XNU (the iOS 4.2.1 generation, xnu-1504) to the Raspberry Pi Zero /
+Zero W (BCM2835, ARM1176JZF-S, ARMv6), as the first step toward running
+iOS 4.2.1 on the board.
+
+- `xnu/`: Apple's public xnu-1504.15.3 plus the new ARM port
+- `boot/`: PiBoot, the iBoot-style loader the Pi firmware starts
+- `tools/`: the Mach-O cross toolchain and host tools, built in place
+- `docs/PORTING.md`: the plan, the boot chain and the ABI targets
+
+## Getting started
+
+```sh
+tools/build-toolchain.sh        # cctools/ld64, MIG, XNU host tools, QEMU, into tools/prefix
+make early                      # PiBoot + early ARM kernel
+make test                       # boot it headless on QEMU's raspi0 and check the output
+make qemu                       # boot it interactively, serial on stdio (Ctrl-A X quits)
+make sdcard                     # build/sdcard/: firmware + kernel.img for a real Pi Zero
+```
+
+For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
+console is available over the Pi Zero's "USB" port (it shows up as a serial
+port on your computer) and on the GPIO serial pins.
+
+Once PiBoot is on the SD card, new kernels go over that same USB cable:
+
+```sh
+make early && tools/piload      # reset the Pi, send build/mach_kernel.early, show the console
+```
