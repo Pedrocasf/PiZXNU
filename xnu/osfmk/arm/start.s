@@ -143,6 +143,10 @@ Lsctlr_set:	.long	(SCTLR_M | SCTLR_C | SCTLR_Z | SCTLR_I | SCTLR_XP)
 Lvirt_start:	.long	Lvirt_entry
 Lstack_top:	.long	_arm_bootstack + 0x4000
 
-/* First-level translation table (16 KB, 16 KB aligned) and the boot stack. */
+/*
+ * First-level translation table (16 KB, 16 KB aligned): later the kernel
+ * pmap's table (TTBR1), see pmap.c. And the boot stack.
+ */
+	.globl	_arm_bootpt
 	.zerofill __DATA, __bootpt, _arm_bootpt, 0x4000, 14
 	.zerofill __DATA, __bootstack, _arm_bootstack, 0x4000, 12

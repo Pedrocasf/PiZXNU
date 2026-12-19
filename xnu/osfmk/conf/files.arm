@@ -15,3 +15,5 @@ osfmk/arm/start.s		standard
 osfmk/arm/arm_init.c		standard
 osfmk/arm/atomic.c		standard
 osfmk/arm/locks_arm.c		standard
+osfmk/arm/pmap.c		standard
+osfmk/arm/caches.c		standard

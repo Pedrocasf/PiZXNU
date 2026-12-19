@@ -70,18 +70,25 @@ typedef uint32_t	pmap_paddr_t;
 #define	PMAP_ASID_KERNEL	0		/* kernel mappings are global */
 #define	PMAP_ASID_MAX		255
 
+/*
+ * Coarse tables come four to a page, for an aligned 4 MB "group" of the
+ * address space; nesting (sharing another pmap's tables) works in groups.
+ */
+#define	PMAP_NEST_GRAIN		0x400000u
+#define	PMAP_USER_GROUPS	(ARM_USER_VA_LIMIT / PMAP_NEST_GRAIN)	/* 512 */
+
 struct pmap {
 	tt_entry_t		*tte;		/* first-level table, kernel virtual */
 	pmap_paddr_t		ttep;		/* ... and its physical address */
 	unsigned int		tte_entries;	/* 2048 (user) or 4096 (kernel) */
-	unsigned int		asid;
+	unsigned int		asid;		/* 1-255 for user pmaps, 0 = none */
+	unsigned int		asid_gen;	/* generation asid belongs to */
 	int			ref_count;
+	boolean_t		is_nested;	/* mapped into other pmaps (pmap_nest) */
+	boolean_t		nx_enabled;
+	uint32_t		nested_groups[PMAP_USER_GROUPS / 32];	/* groups using another pmap's tables */
 	queue_chain_t		pmaps;		/* all pmaps */
 	struct pmap_statistics	stats;
-	boolean_t		nx_enabled;
-#ifdef	MACH_KERNEL_PRIVATE
-	decl_simple_lock_data(, lock)
-#endif
 };
 
 #define PMAP_NULL		((pmap_t) 0)
@@ -119,25 +126,48 @@ extern void		pmap_switch(pmap_t pmap);
 
 #define SUPERPAGE_NBASEPAGES	1	/* no superpages */
 
-/* Physical RAM the VM manages: [avail_start, avail_end) */
+/*
+ * Physical RAM: the boot loader maps [gPhysBase, gPhysBase + gPhysSize)
+ * at gVirtBase (0xC0000000) with 1 MB sections, and it stays mapped: the
+ * "RAM window". Every page the VM manages lies inside it, so phystokv()
+ * reaches any of them. The VM manages [avail_start, avail_end).
+ */
 extern pmap_paddr_t	avail_start, avail_end;
+/* gVirtBase, gPhysBase, gPhysSize: declared in mach/arm/vm_param.h. */
+
+static inline boolean_t
+pmap_phys_in_window(pmap_paddr_t pa, vm_size_t len)
+{
+	return pa >= gPhysBase && pa - gPhysBase < gPhysSize &&
+	    len <= gPhysSize - (pa - gPhysBase);
+}
 
 extern addr64_t		kvtophys(vm_offset_t va);
 extern vm_offset_t	phystokv(pmap_paddr_t pa);
-
 extern vm_offset_t	pmap_map(vm_offset_t va, vm_offset_t spa, vm_offset_t epa,
 				 vm_prot_t prot, unsigned int flags);
 extern vm_offset_t	pmap_map_bd(vm_offset_t va, vm_offset_t spa, vm_offset_t epa,
 				    vm_prot_t prot);
-extern void		pmap_bootstrap(vm_offset_t first_avail);
+struct boot_args;
+extern void		arm_vm_init(struct boot_args *args);
 extern ppnum_t		pmap_find_phys(pmap_t pmap, addr64_t va);
 extern boolean_t	pmap_valid_page(ppnum_t pn);
-extern void		pmap_init_sharedpage(vm_offset_t cpg);
+
+/*
+ * Called by the data/prefetch abort handler before vm_fault(): fixes up
+ * the reference/modify emulation (pmap.c). KERN_SUCCESS means retry.
+ */
+extern kern_return_t	arm_fast_fault(pmap_t pmap, vm_map_offset_t va,
+				       vm_prot_t fault_type, boolean_t from_user);
+
+/* Global pages in the top megabyte: vectors (0xFFFF0000), commpage. */
+extern void		pmap_map_high_page(vm_offset_t va, ppnum_t pn, boolean_t user_ro);
 extern void		pmap_disable_NX(pmap_t pmap);
 
 extern void		flush_dcache(vm_offset_t va, unsigned length, boolean_t phys);
+extern void		flush_dcache64(addr64_t va, unsigned length, boolean_t phys);
 extern void		invalidate_icache(vm_offset_t va, unsigned length, boolean_t phys);
-extern void		sync_cache_virtual(vm_offset_t va, unsigned length);
+extern void		invalidate_icache64(addr64_t va, unsigned length, boolean_t phys);
 
 static inline void pmap_set_4GB_pagezero(__unused pmap_t pmap) {}
 static inline void pmap_clear_4GB_pagezero(__unused pmap_t pmap) {}

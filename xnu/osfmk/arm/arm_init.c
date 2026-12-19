@@ -253,6 +253,26 @@ arm_init(boot_args *args)
 		else
 			early_printf("atomics self-test: ok (%u checks)\n", checks);
 	}
+	{
+		/* What osfmk/arm/pmap.c relies on (mmu_test.c, early kernel only). */
+		extern int arm_mmu_selftest(uint32_t virt_base, uint32_t phys_base,
+		    uint32_t *bootpt, unsigned int *failed);
+		extern uint32_t arm_bootpt[];
+		unsigned int failed;
+		int checks = arm_mmu_selftest(args->virtBase, args->physBase, arm_bootpt, &failed);
+
+		if (failed)
+		{
+			extern uint32_t mmu_selftest_status;
+			early_printf("mmu self-test: FAILED check %u of %u (status %x)\n",
+			    failed, checks, mmu_selftest_status);
+		}
+		else {
+			extern int mmu_selftest_xn;
+			early_printf("mmu self-test: ok (%u checks); XN %s\n", checks,
+			    mmu_selftest_xn ? "enforced" : "not enforced (QEMU?)");
+		}
+	}
 #endif
 
 	early_puts("Early boot done; stopping here until osfmk/arm can start Mach.\n");

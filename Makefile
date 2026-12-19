@@ -27,7 +27,8 @@ KLDFLAGS := -arch armv6 -static -e __start -pagezero_size 0 -image_base 0xC00010
 EARLY_KERNEL_SRCS := $(XNU)/osfmk/arm/start.s $(XNU)/osfmk/arm/arm_init.c \
                      $(XNU)/pexpert/arm/pe_serial.c $(XNU)/pexpert/arm/pe_bcm2835.c \
                      $(XNU)/pexpert/arm/pe_usbserial.c \
-                     $(XNU)/osfmk/arm/atomic.c $(XNU)/osfmk/arm/atomic_test.c
+                     $(XNU)/osfmk/arm/atomic.c $(XNU)/osfmk/arm/atomic_test.c \
+                     $(XNU)/osfmk/arm/mmu_test.c
 EARLY_KERNEL_OBJS := $(patsubst $(XNU)/%,$(BUILD)/early/%.o,$(EARLY_KERNEL_SRCS))
 
 # PiBoot: bare-metal ELF for the ARM1176, linked at 0x8000.

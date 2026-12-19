@@ -251,15 +251,15 @@ when phase 5 starts.
 
    **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
-   list in `build/xnu-undefined.txt`). 297 remain:
+   list in `build/xnu-undefined.txt`). 211 remain:
 
    | group | symbols | for example |
    |---|---|---|
    | locks | ~~49~~ done | `lck_mtx_*`, `lck_rw_*`, `lck_spin_*`, `usimple_lock*`, `hw_lock_*` |
-   | pmap and physical memory | 54 | `pmap_enter`, `pmap_create`, `pmap_switch`, `kvtophys`, `mem_size` |
+   | pmap and physical memory | ~~54~~ done | `pmap_enter`, `pmap_create`, `pmap_switch`, `kvtophys`, `mem_size` |
    | threads and context switch | 48 | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return` |
    | CPU, interrupts (preemption done) | 51 | `ml_set_interrupts_enabled`, `current_thread`, `_disable_preemption`, `cpu_number` |
-   | copy, string (atomics done) | 24 | `copyin`, `copyout`, `bcopy`, `memcpy`, `hw_atomic_*`, `OSCompareAndSwap` |
+   | copy, string (atomics, physical copies done) | 18 | `copyin`, `copyout`, `bcopy`, `memcpy`, `hw_atomic_*`, `OSCompareAndSwap` |
    | time | 19 | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
    | compiler runtime | 9 | `__udivsi3`, `__divdi3`, ... (ARMv6 has no divide instruction) |
    | debugger (kdp) | 25 | `kdp_machine_*`, `Debugger` |
@@ -288,6 +288,39 @@ when phase 5 starts.
      every lock is direct. Machine start-up must set the current thread
      (TPIDRPRW) before the first lock.
    Mutex and rw-lock paths that block can't be tested until threads run.
+
+   **pmap (done).** `osfmk/arm/pmap.c`, with CP15 helpers in `proc_reg.h`
+   and cache maintenance in `caches.c`:
+   - Layout: user space 0-2 GB through TTBR0 (TTBCR.N = 1, an 8 KB table
+     per pmap, non-global entries with 8-bit ASIDs); the kernel through
+     TTBR1, which is start.s's boot table. All of RAM stays mapped at
+     0xC0000000 with 1 MB sections (the "RAM window"), so `phystokv()`
+     reaches every page and page tables need no mappings of their own.
+     kernel_map is the space from the end of the window to the early I/O
+     window at 0xF0000000 (about 336 MB with 432 MB of RAM); its coarse
+     tables are allocated at boot. The top megabyte holds the high vectors
+     and the commpage (`pmap_map_high_page`).
+   - Coarse tables come four to a page, one page per aligned 4 MB group.
+     Nesting (the shared region) shares a group's tables, so it works in
+     4 MB units (`pmap_nesting_size_min`).
+   - Reference/modify are emulated for user mappings: not referenced means
+     no access, writable but not modified means read-only, and the abort
+     handler is to call `arm_fast_fault()` before `vm_fault()`. Kernel and
+     wired mappings are not emulated.
+   - pv entries for kernel mappings are static (one per kernel_map page), so
+     kernel `pmap_enter()` never allocates; user ones come from a zone.
+   - ASIDs: 255, with a generation counter; when they run out the TLB is
+     flushed and pmaps get new ones as they next run.
+   - `arm_vm_init(boot_args *)` sets it all up; machine start-up must call
+     it with a current thread set (the pmap lock needs one).
+   - The early kernel's `mmu_test.c` checks on QEMU what this relies on: the
+     TTBCR split, every access-permission encoding for privileged and user
+     accesses (LDRT/STRT), the no-access and read-only states of the
+     emulation, ASIDs across `pmap_switch`'s sequence, the all-fault TTBR0
+     table, and high vectors. It found that TTBCR must split before TTBR0
+     changes, or TTBR0 briefly translates the kernel. QEMU doesn't enforce
+     XN before ARMv7, so XN is reported ("XN enforced" on real hardware)
+     rather than required.
 
 4. **BSD / IOKit / pexpert.** `bsd/arm` (signals, `sendsig`, `vmparam`),
    `libkern/arm` (atomics, OSByteOrder), the pexpert BCM2835 platform, and an
