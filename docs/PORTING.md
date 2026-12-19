@@ -251,7 +251,7 @@ when phase 5 starts.
 
    **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
-   list in `build/xnu-undefined.txt`). 114 remain:
+   list in `build/xnu-undefined.txt`). 77 remain:
 
    | group | symbols | for example |
    |---|---|---|
@@ -261,11 +261,11 @@ when phase 5 starts.
    | time | ~~19~~ done | `mach_absolute_time`, `rtclock_init`, `timer_update`, `clock_get_system_nanotime` |
    | compiler runtime | ~~9~~ done | `__udivsi3`, `__divdi3`, `__cxa_atexit` (ARMv6 has no divide instruction) |
    | copy, string | ~~11~~ done | `bcopy`, `memcpy`, `memset`, `strlen`, `_OSSwapInt16/32` |
+   | threads, context switch and exceptions | ~~36~~ done | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return`, `sleh_*` |
    | copyin/copyout | 8 | `copyin`, `copyout`, `copystr`, `copywithin` (need fault fixups; with the exception vectors) |
-   | threads and context switch | 36 | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return` |
    | debugger (kdp) | 24 | `kdp_machine_*`, `Debugger` |
    | console and platform expert | 26 | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
-   | BSD machine-dependent | 18 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+   | BSD machine-dependent | 17 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
    | commpage | 2 | `commpage_populate`, `commpage_set_timestamp` |
 
    **Status (2026-12-19, later): the CPU, clock and run-time pieces are
@@ -308,6 +308,43 @@ when phase 5 starts.
      (`build/xnu/obj/*/.../config_<option>.h`) before rebuilding; a fresh
      build never hits it.
 
+   **Status (2026-12-19, later still): exceptions and threads are in;
+   114 undefined symbols became 77.** What went in:
+   - `osfmk/arm/vectors.s`: the one-page high-vector table (mapped at
+     0xFFFF0000 by `arm_exception_init()`), the exception prologues and the
+     full save/restore. Every vector stores lr/SPSR on the SVC stack with
+     `srsdb`, switches to SVC and decides from the saved CPSR whether the
+     interrupted context was user or kernel. User exceptions save r0-r12,
+     user sp/lr, pc and cpsr into `machine.uss` (`machine.upcb`) and run
+     the handler on a fresh kernel stack; kernel exceptions build an
+     `arm_saved_state` on the interrupted kernel stack and restore the
+     whole kernel state. lr is adjusted for IRQ (-4), prefetch abort (-4)
+     and data abort (-8), so the saved pc is the faulting instruction and
+     a handled fault retries.
+   - `osfmk/arm/cswitch.s`: `machine_switch_context` (saves r4-r11/sp/lr
+     at `machine.kstackptr` unless a continuation is supplied, loads the
+     new thread's state, sets current_thread and TPIDRURO),
+     `machine_load_context`, `call_continuation`, and the user-return tail
+     used by `thread_exception_return` / `thread_bootstrap_return`.
+   - `osfmk/arm/trap.c`: `arm_dispatch_exception` calling the
+     `sleh_undef`/`sleh_swi`/`sleh_abort`/`sleh_irq` hooks from trap.h;
+     the abort handler reads DFSR/DFAR (or IFSR/IFAR), applies
+     `arm_fast_fault()` and `vm_fault()`; the IRQ handler acknowledges the
+     BCM2835 system-timer interrupt through rtclock_intr(). ASTs are taken
+     on the way out (`arm_exception_check_ast`), which is the kernel
+     preemption point. `thread_syscall_return` stores r0 and returns.
+     SWI and undefined instructions panic until phase 5's syscall and VFP
+     work.
+   - `osfmk/arm/pcb.c`: machine_thread_create/destroy/state get/set for
+     ARM_THREAD_STATE, ARM_VFP_STATE and ARM_EXCEPTION_STATE,
+     `_MachineStateCount`, kernel stack attach/detach/handoff,
+     machine_switch_context/load_context wrappers that also switch pmap,
+     `act_thread_csave`/`catt`, the BSD thread helpers (entry point,
+     user stack, fork return registers, cthread self, wq state) and the
+     machine_task/inherit hooks.
+   - Object-name note: the vector file is `vectors.s`, not `exception.s`,
+     because `osfmk/kern/exception.c` already produces `exception.o`.
+   
    **Locks (done).** `osfmk/arm/atomic.c` has the atomics (`hw_atomic_*`,
    `hw_compare_and_store`, `OSCompareAndSwap`, with LDREX/STREX; the
    64-bit ones with interrupts off, since plain ARMv6 lacks LDREXD), the

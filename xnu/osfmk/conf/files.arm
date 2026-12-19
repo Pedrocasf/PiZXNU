@@ -22,6 +22,10 @@ osfmk/arm/string.c		standard
 osfmk/arm/bcm2835_timer.c	standard
 osfmk/arm/cpu.c			standard
 osfmk/arm/machine_routines.c	standard
+osfmk/arm/pcb.c		standard
+osfmk/arm/trap.c		standard
+osfmk/arm/cswitch.s		standard
+osfmk/arm/vectors.s		standard
 osfmk/arm/rtclock.c		standard
 osfmk/arm/etimer.c		standard
 osfmk/arm/conf.c		standard

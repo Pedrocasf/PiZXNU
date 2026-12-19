@@ -62,6 +62,10 @@ extern volatile perfCallback perfTrapHook;
 extern volatile perfCallback perfASTHook;
 extern volatile perfCallback perfIntHook;
 
+extern void		arm_exception_init(void);
+extern void		arm_dispatch_exception(struct arm_saved_state *state);
+extern void		arm_exception_check_ast(void);
+
 #endif	/* ASSEMBLER */
 
 #endif	/* _ARM_TRAP_H_ */

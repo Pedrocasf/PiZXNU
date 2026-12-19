@@ -1,0 +1,252 @@
+/*
+ * Copyright (c) 2000-2007 Apple Computer, Inc. All rights reserved.
+ *
+ * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
+ * 
+ * This file contains Original Code and/or Modifications of Original Code
+ * as defined in and that are subject to the Apple Public Source License
+ * Version 2.0 (the 'License'). You may not use this file except in
+ * compliance with the License. The rights granted to you under the License
+ * may not be used to create, or enable the creation or redistribution of,
+ * unlawful or unlicensed copies of an Apple operating system, or to
+ * circumvent, violate, or enable the circumvention or violation of, any
+ * terms of an Apple operating system software license agreement.
+ * 
+ * Please obtain a copy of the License at
+ * http://www.opensource.apple.com/apsl/ and read it before using this file.
+ * 
+ * The Original Code and all software distributed under the License are
+ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
+ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
+ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
+ * Please see the License for the specific language governing rights and
+ * limitations under the License.
+ * 
+ * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
+ */
+
+/*
+ * PiZXNU: C side of the ARM exception vectors (vectors.s).
+ *
+ * The assembly has already saved the full register state into the thread's
+ * machine.uss for user exceptions, or into an arm_saved_state on the
+ * kernel stack for kernel exceptions, and calls arm_dispatch_exception()
+ * with a pointer to it. arm_exception_check_ast() runs on the way back out
+ * and takes any pending AST (this is where kernel preemption happens for
+ * an interrupt taken in kernel mode).
+ *
+ * System calls: the iOS ARM ABI (svc #0x80, number in r12) is handled by
+ * bsd/dev/arm/systemcalls.c in phase 5; until then an SWI is an error.
+ */
+
+#include <mach/mach_types.h>
+#include <mach/boolean.h>
+#include <mach/kern_return.h>
+#include <mach/vm_param.h>
+#include <mach/vm_prot.h>
+#include <kern/thread.h>
+#include <kern/task.h>
+#include <kern/processor.h>
+#include <kern/ast.h>
+#include <kern/sched_prim.h>
+#include <kern/debug.h>
+#include <kern/misc_protos.h>
+#include <vm/vm_map.h>
+#include <vm/vm_kern.h>
+#include <vm/vm_fault.h>
+
+#include <arm/thread.h>
+#include <arm/trap.h>
+#include <arm/pmap.h>
+#include <arm/proc_reg.h>
+#include <arm/cpu_data_internal.h>
+#include <arm/machine_routines.h>
+#include <arm/rtclock.h>
+#include <arm/bcm2835_timer.h>
+#include <pexpert/arm/bcm2835.h>
+
+static inline uint32_t
+read_dfsr(void)
+{
+	uint32_t v;
+
+	__asm__ volatile("mrc p15, 0, %0, c5, c0, 0" : "=r"(v));
+	return v;
+}
+
+static inline uint32_t
+read_dfar(void)
+{
+	uint32_t v;
+
+	__asm__ volatile("mrc p15, 0, %0, c6, c0, 0" : "=r"(v));
+	return v;
+}
+
+static inline uint32_t
+read_ifsr(void)
+{
+	uint32_t v;
+
+	__asm__ volatile("mrc p15, 0, %0, c5, c0, 1" : "=r"(v));
+	return v;
+}
+
+static inline uint32_t
+read_ifar(void)
+{
+	uint32_t v;
+
+	__asm__ volatile("mrc p15, 0, %0, c6, c0, 1" : "=r"(v));
+	return v;
+}
+
+static boolean_t
+saved_state_is_user(arm_saved_state_t *state)
+{
+	uint32_t mode = state->cpsr & 0x1f;
+
+	return (mode == 0x10) || (mode == 0x1f);	/* USR or SYS */
+}
+
+void
+sleh_undef(arm_saved_state_t *state)
+{
+	panic("undefined instruction at 0x%08x (cpsr 0x%08x, r0 0x%08x)",
+	    state->pc, state->cpsr, state->r[0]);
+}
+
+void
+sleh_swi(arm_saved_state_t *state)
+{
+	panic("unimplemented system call %d (pc 0x%08x cpsr 0x%08x)",
+	    (int)state->r[12], state->pc, state->cpsr);
+}
+
+void
+sleh_abort(arm_saved_state_t *state, int type)
+{
+	uint32_t fsr, far;
+	vm_prot_t prot;
+	vm_offset_t va;
+
+	if (type == T_ARM_DATA_ABORT) {
+		fsr = read_dfsr();
+		far = read_dfar();
+		prot = (fsr & (1u << 11)) ? (VM_PROT_READ | VM_PROT_WRITE) :
+		    VM_PROT_READ;
+	} else {
+		fsr = read_ifsr();
+		far = read_ifar();
+		prot = VM_PROT_EXECUTE;
+	}
+	state->fsr = fsr;
+	state->far = far;
+	va = trunc_page(far);
+
+	if (saved_state_is_user(state)) {
+		vm_map_t map = current_thread()->task->map;
+		pmap_t pmap = map->pmap;
+
+		if (arm_fast_fault(pmap, va, prot, TRUE) == KERN_SUCCESS)
+			return;
+		if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
+		    0) == KERN_SUCCESS)
+			return;
+		panic("unhandled user %s abort at 0x%08x (fsr 0x%08x pc 0x%08x)",
+		    (type == T_ARM_DATA_ABORT) ? "data" : "prefetch",
+		    far, fsr, state->pc);
+	} else {
+		if (vm_fault(kernel_map, va, prot, FALSE, THREAD_UNINT, NULL,
+		    0) == KERN_SUCCESS)
+			return;
+		panic("unhandled kernel %s abort at 0x%08x (fsr 0x%08x pc 0x%08x)",
+		    (type == T_ARM_DATA_ABORT) ? "data" : "prefetch",
+		    far, fsr, state->pc);
+	}
+}
+
+void
+sleh_irq(arm_saved_state_t *state)
+{
+	struct cpu_data *cpu = arm_cpu_datap();
+	uint32_t pending;
+
+	(void)state;
+	cpu->cpu_interrupt_level++;
+
+	pending = arm_irq_pending1();
+	if (pending & BCM2835_IRQ_SYSTIMER1)
+		rtclock_intr();
+
+	cpu->cpu_interrupt_level--;
+}
+
+void
+arm_dispatch_exception(arm_saved_state_t *state)
+{
+	switch (state->exception) {
+	case T_ARM_UNDEFINED:
+		sleh_undef(state);
+		break;
+	case T_ARM_SWI:
+		sleh_swi(state);
+		break;
+	case T_ARM_PREFETCH_ABORT:
+		sleh_abort(state, T_ARM_PREFETCH_ABORT);
+		break;
+	case T_ARM_DATA_ABORT:
+		sleh_abort(state, T_ARM_DATA_ABORT);
+		break;
+	case T_ARM_IRQ:
+		sleh_irq(state);
+		break;
+	default:
+		panic("arm_dispatch_exception: bad exception %u",
+		    state->exception);
+	}
+}
+
+void
+arm_exception_check_ast(void)
+{
+	ast_t *myast = ast_pending();
+
+	while (*myast != AST_NONE)
+		ast_taken(AST_ALL, FALSE);
+}
+
+void
+thread_syscall_return(kern_return_t ret)
+{
+	thread_t thread = current_thread();
+	arm_saved_state_t *state = get_user_regs(thread);
+
+	state->r[0] = (uint32_t)ret;
+	thread_exception_return();
+	/*NOTREACHED*/
+}
+
+
+/*
+ * Map the vector page at 0xFFFF0000 and select high vectors.
+ * Called once early in machine start-up, after arm_vm_init() has built the
+ * top megabyte's translation table.
+ */
+extern char arm_exception_vectors[];
+
+void
+arm_exception_init(void)
+{
+	pmap_paddr_t pa;
+	uint32_t sctlr;
+
+	pa = (pmap_paddr_t)kvtophys((vm_offset_t)(uintptr_t)arm_exception_vectors);
+	pmap_map_high_page(0xFFFF0000u, (ppnum_t)atop(pa), FALSE);
+
+	__asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(sctlr));
+	sctlr |= (1u << 13);			/* SCTLR.V: high vectors */
+	__asm__ volatile("mcr p15, 0, %0, c1, c0, 0" :: "r"(sctlr) : "memory");
+	arm_isb();
+}
