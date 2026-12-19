@@ -520,6 +520,40 @@ when phase 5 starts.
    - `make test-full` now also checks
      `bsd_autoconf: calling kminit`; `make test` remains green (atomics 23,
      mmu 24, crt/string 51, timer/irq 17, piload).
+
+   **Status (2026-12-19, RAMdisk): the HFS+ ramdisk root mounts and the init
+   exec path runs.**
+   - PiBoot parses ATAG_INITRD2, validates the range, copies the image after
+     the kernel, passes `/chosen/memory-map` `RAMDisk` to XNU, appends
+     `rd=md0` (unless the command line already has `rd=` or `rootdev=`), and
+     puts the device tree and boot_args after the ramdisk so the VM never
+     allocates its pages. If the initrd overlaps the load-window staging area
+     (QEMU puts it at 0x08000000), PiBoot skips the load window so a received
+     kernel cannot overwrite it.
+   - `tools/make-hfs-ramdisk.py` builds `build/ramdisk.img`: a minimal HFS+
+     volume with a root folder and `/dev`. `make ramdisk` builds it, `make
+     full` builds it with the full kernel, and `make sdcard-full` makes an SD
+     card image with the full PiBoot image, firmware and an `initramfs
+     ramdisk.img followkernel` line in `config.txt`.
+   - `IOFindBSDRoot` turns the memory map's RAMDisk into md0, HFS+ mounts it
+     read-only, `devfs_kernel_mount` mounts `/dev`, and `bsd_utaskbootstrap`
+     creates the init process. `load_init_program` reaches
+     `posix_spawn`/`execve` and panics with
+     `Process 1 exec of /sbin/launchd failed, errno 2` because the minimal
+     image has no userland; that is the current stopping point.
+   - `_arm_return_to_user` now takes pending ASTs (with interrupts enabled)
+     before restoring user state, so the first user thread runs
+     `bsd_ast`/`bsdinit_task`.
+   - `copyin`/`copyout`/`copyinstr` now call `vm_fault` for each user page
+     (which also checks the map's protection), open the ARMv6
+     reference/modify bits with `arm_fast_fault`, and then access the page
+     through the current user pmap active in TTBR0. A plain bcopy to an
+     unmapped user address no longer turns into a kernel abort.
+   - `make test-full` boots with `-initrd` and checks `BSD root: md0` and the
+     expected launchd failure; `make test` remains green (atomics 23, mmu 24,
+     crt/string 51, timer/irq 17, piload). The platform expert still needs
+     real CPU, interrupt-controller and timer provider classes, and phase 5's
+     syscalls and commpage are still outstanding.
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.

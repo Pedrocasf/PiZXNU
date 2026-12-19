@@ -203,7 +203,6 @@ arm_user_entry:
 	sub	r1, r0, #TH_USS
 	ldr	sp, [r1, #TH_KSTACKPTR]
 	bl	_arm_dispatch_exception
-	bl	_arm_exception_check_ast
 	b	_arm_return_to_user
 
 /*

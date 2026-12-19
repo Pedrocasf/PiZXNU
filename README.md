@@ -16,8 +16,17 @@ tools/build-toolchain.sh        # cctools/ld64, MIG, XNU host tools, QEMU, into 
 make early                      # PiBoot + early ARM kernel
 make test                       # boot it headless on QEMU's raspi0 and check the output
 make qemu                       # boot it interactively, serial on stdio (Ctrl-A X quits)
-make sdcard                     # build/sdcard/: firmware + kernel.img for a real Pi Zero
+make sdcard                     # build/sdcard/: firmware + early kernel for a real Pi Zero
+
+make full                       # full XNU mach_kernel, PiBoot image and HFS+ ramdisk
+make test-full                  # boot the full kernel with the ramdisk on QEMU
+make sdcard-full                # full kernel + ramdisk + firmware for a real Pi Zero
 ```
+
+`make test-full` mounts the ramdisk as `/`, runs the first user thread's
+`bsd_ast`/`bsdinit_task`, and reaches `load_init_program`; with the generated
+minimal ramdisk it then stops at the expected missing `/sbin/launchd` until
+phase 5 adds userland.
 
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
 console is available over the Pi Zero's "USB" port (it shows up as a serial

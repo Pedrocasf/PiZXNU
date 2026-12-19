@@ -145,6 +145,15 @@ _arm_return_to_user:
 	cmp	r1, #0
 	beq	arm_return_from_kernel_thread
 
+	/*
+	 * Take pending ASTs before returning to user mode.  This is also what
+	 * runs bsd_ast()/bsdinit_task() for the first user thread, whose initial
+	 * thread_bootstrap_return() enters here before it has an entry point.
+	 */
+	bl	_arm_exception_check_ast
+	cpsid	if
+	mrc	p15, 0, r0, c13, c0, 4		/* reload current_thread */
+
 	add	r0, r0, #TH_USS			/* &uss */
 
 	ldr	r1, [r0, #SS_CPSR]
