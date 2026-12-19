@@ -78,6 +78,14 @@ static void prop_u32(struct node *n, const char *name, uint32_t a)
 	p->len = 4;
 }
 
+/* A device-tree boolean: the property exists with no value. */
+static void prop_empty(struct node *n, const char *name)
+{
+	struct prop *p = prop_add(n, name);
+	p->value = NULL;
+	p->len = 0;
+}
+
 static void prop_u32x2(struct node *n, const char *name, uint32_t a, uint32_t b)
 {
 	struct prop *p = prop_add(n, name);
@@ -115,6 +123,8 @@ static void serialize(const struct node *n)
 		serialize(n->kids[i]);
 }
 
+#define BCM2835_IRQ_PHANDLE	1
+
 static struct node *io_device(struct node *armio, const char *name, const char *compat,
 			      uint32_t phys, uint32_t size, int irq)
 {
@@ -123,8 +133,11 @@ static struct node *io_device(struct node *armio, const char *name, const char *
 	prop_str(n, "device_type", name);
 	/* reg is relative to arm-io's base, as on Apple's SoCs. */
 	prop_u32x2(n, "reg", phys - BCM2835_PERIPH_BASE, size);
-	if (irq >= 0)
+	if (irq >= 0) {
 		prop_u32(n, "interrupts", (uint32_t)irq);
+		/* iokit finds the controller through this phandle. */
+		prop_u32(n, "interrupt-parent", BCM2835_IRQ_PHANDLE);
+	}
 	return n;
 }
 
@@ -167,7 +180,11 @@ uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t m
 	prop_u32x2(armio, "ranges", BCM2835_PERIPH_BASE, BCM2835_PERIPH_SIZE);
 
 	/* Interrupt numbers: 0-63 are the GPU's IRQs, 64 + n is ARM basic IRQ n. */
-	io_device(armio, "interrupt-controller", "bcm2835,armctrl-ic", BCM2835_IRQ_BASE, 0x200, -1);
+	struct node *ic = io_device(armio, "interrupt-controller", "bcm2835,armctrl-ic",
+	    BCM2835_IRQ_BASE, 0x200, -1);
+	prop_empty(ic, "interrupt-controller");
+	prop_u32(ic, "#interrupt-cells", 1);
+	prop_u32(ic, "AAPL,phandle", BCM2835_IRQ_PHANDLE);
 	/* System timer channels 1 and 3 belong to the ARM: IRQs 1 and 3. */
 	io_device(armio, "timer", "bcm2835,system-timer", BCM2835_SYSTIMER_BASE, 0x1000, 1);
 	io_device(armio, "uart0", "arm,pl011", BCM2835_UART0_BASE, 0x1000, 57);

@@ -102,13 +102,13 @@ SYMBOL_SET_FAT = $(foreach set, $(SYMBOL_COMPONENT_LIST), $(OBJROOT)/$(set).symb
 $(OBJPATH)/allsymbols: $(OBJPATH)/mach_kernel
 	$(_v)$(NM) -gj $< > $@
 
-$(SYMBOL_SET_BUILD): $(OBJPATH)/%.symbolset :  %.exports %.$(ARCH_CONFIG_LC).exports $(OBJPATH)/allsymbols
+$(SYMBOL_SET_BUILD): $(OBJPATH)/%.symbolset :  $(SRCROOT)/config/%.exports $(SRCROOT)/config/%.$(ARCH_CONFIG_LC).exports $(OBJPATH)/allsymbols
 	$(_v)if [ "$*" != System6.0 -o $(SUPPORT_SYSTEM60_KEXT) -eq 1 ]; then	\
 		$(KEXT_CREATE_SYMBOL_SET) \
 		$($(addsuffix $(ARCH_CONFIG),ARCH_FLAGS_ALL_)) \
 		-import $(OBJPATH)/allsymbols \
-		-export $*.exports \
-		-export $*.$(ARCH_CONFIG_LC).exports \
+		-export $(SRCROOT)/config/$*.exports \
+		-export $(SRCROOT)/config/$*.$(ARCH_CONFIG_LC).exports \
 		-output $@ $(_vstdout); \
 	fi
 	$(_v)if [ ! -e $@ ]; then	\
@@ -221,16 +221,16 @@ do_build_all:	build_symbol_sets
 
 do_build_install:	install_symbol_sets 
 
-EXPORTS_FILE_LIST = $(addprefix $(SOURCE)/,$(foreach set,$(SYMBOL_COMPONENT_LIST), $(set).exports $(set).$(ARCH_CONFIG_LC).exports))
-EXPORTS_FILE_LIST_NOSYSTEM60 = $(addprefix $(SOURCE)/,$(foreach set, $(filter-out System6.0,$(SYMBOL_COMPONENT_LIST)), $(set).exports $(set).$(ARCH_CONFIG_LC).exports))
+EXPORTS_FILE_LIST = $(addprefix $(SRCROOT)/config/,$(foreach set,$(SYMBOL_COMPONENT_LIST), $(set).exports $(set).$(ARCH_CONFIG_LC).exports))
+EXPORTS_FILE_LIST_NOSYSTEM60 = $(addprefix $(SRCROOT)/config/,$(foreach set, $(filter-out System6.0,$(SYMBOL_COMPONENT_LIST)), $(set).exports $(set).$(ARCH_CONFIG_LC).exports))
 
 # Does not include "whole-kernel" clients
 build_mach_kernel_exports:
 	$(_v)if [ $(SUPPORT_SYSTEM60_KEXT) -eq 1 ]; then \
-		$(SOURCE)/generate_linker_exports.sh $(OBJPATH)/kernel-kpi.exp \
+		$(SRCROOT)/config/generate_linker_exports.sh $(OBJPATH)/kernel-kpi.exp \
 		 	 $(EXPORTS_FILE_LIST) || exit 1; \
 	else \
-		$(SOURCE)/generate_linker_exports.sh $(OBJPATH)/kernel-kpi.exp \
+		$(SRCROOT)/config/generate_linker_exports.sh $(OBJPATH)/kernel-kpi.exp \
 		 	 $(EXPORTS_FILE_LIST_NOSYSTEM60) || exit 1; \
 	fi;
 

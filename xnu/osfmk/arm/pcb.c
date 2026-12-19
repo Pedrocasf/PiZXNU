@@ -418,6 +418,12 @@ machine_set_current_thread_locked(thread_t thread)
 void
 machine_set_current_thread(thread_t thread)
 {
+	/*
+	 * Real threads get CpuDatap in machine_thread_create(). init_thread,
+	 * which thread_bootstrap() installs before any thread exists, does
+	 * not, so set it here too. There is one CPU for now.
+	 */
+	thread->machine.CpuDatap = &cpu_data_master;
 	machine_set_current_thread_locked(thread);
 }
 

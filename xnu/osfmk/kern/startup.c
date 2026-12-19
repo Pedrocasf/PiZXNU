@@ -154,7 +154,7 @@ kernel_bootstrap(void)
 
 	printf("%s\n", version); /* log kernel version */
 
-#define kernel_bootstrap_kprintf(x...) /* kprintf("kernel_bootstrap: " x) */
+#define kernel_bootstrap_kprintf(x...) kprintf(x)
 
 	/* i386_vm_init already checks for this ; do it aagin anyway */
         if (PE_parse_boot_argn("srv", &srv, sizeof (srv))) {
@@ -248,7 +248,7 @@ kernel_bootstrap_thread(void)
 {
 	processor_t		processor = current_processor();
 
-#define kernel_bootstrap_thread_kprintf(x...) /* kprintf("kernel_bootstrap_thread: " x) */
+#define kernel_bootstrap_thread_kprintf(x...) kprintf(x)
 	kernel_bootstrap_thread_kprintf("calling idle_thread_create\n");
 	/*
 	 * Create the idle processor thread.

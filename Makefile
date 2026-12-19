@@ -5,9 +5,12 @@
 #   make test    boot it headless and check the serial log (boot/qemu-smoke.sh),
 #                then send kernels into PiBoot's load window (boot/qemu-piload.sh)
 #   make sdcard  build/sdcard/: everything for the FAT boot partition of a real Pi Zero
+#   make full    build the real XNU mach_kernel (tools/xnu-make) and a PiBoot image
+#                with it embedded -> build/kernel.full.img
+#   make test-full  boot that full kernel on QEMU and check it reaches Mach threads
 #
-# The early kernel is built straight from its xnu sources here, until the XNU
-# build system can produce mach_kernel for ARM (phase 2 in docs/PORTING.md).
+# The early kernel is built straight from its xnu sources here; `make full` uses
+# the full XNU build in xnu/.
 
 TOOLS    := $(CURDIR)/tools/prefix/bin
 BUILD    := $(CURDIR)/build
@@ -43,6 +46,11 @@ PIBOOT_OBJS := $(patsubst boot/piboot/%,$(BUILD)/piboot/%.o,$(PIBOOT_SRCS)) \
 
 QEMU     := $(TOOLS)/qemu-system-arm
 
+# Full XNU mach_kernel (built by tools/xnu-make, not by this Makefile's early rules).
+XNU_FULL_KERNEL := $(BUILD)/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel
+FULL_PIBOOT_ELF := $(BUILD)/piboot_full.elf
+FULL_KERNEL_IMG := $(BUILD)/kernel.full.img
+
 # Raspberry Pi GPU firmware for the SD card. Broadcom's licence allows
 # redistribution with LICENCE.broadcom, which goes on the card too.
 FW_TAG   := 1.20260915
@@ -50,7 +58,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard clean
+.PHONY: all early qemu test sdcard full test-full clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -94,6 +102,25 @@ qemu: $(BUILD)/kernel.img
 test: $(BUILD)/kernel.img
 	boot/qemu-smoke.sh
 	boot/qemu-piload.sh
+
+# The full XNU kernel. Always run tools/xnu-make (incremental) so header/source
+# changes reach mach_kernel; then rebuild the PiBoot image that embeds it.
+full:
+	tools/xnu-make
+	$(MAKE) $(FULL_KERNEL_IMG)
+
+$(BUILD)/piboot/kernel_blob_full.o: boot/piboot/kernel_blob.S $(XNU_FULL_KERNEL)
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DKERNEL_FILE='"$(XNU_FULL_KERNEL)"' -c $< -o $@
+
+$(FULL_PIBOOT_ELF): $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o
+
+$(FULL_KERNEL_IMG): $(FULL_PIBOOT_ELF)
+	llvm-objcopy -O binary $< $@
+
+test-full: full
+	boot/qemu-full.sh
 
 $(FW_CACHE)/%:
 	@mkdir -p $(FW_CACHE)

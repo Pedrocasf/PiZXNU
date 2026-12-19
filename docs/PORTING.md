@@ -251,7 +251,8 @@ when phase 5 starts.
 
    **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
-   list in `build/xnu-undefined.txt`). 77 remain:
+   list in `build/xnu-undefined.txt`). **All of them are now resolved and
+   the full `mach_kernel` links**; the groups are kept here for the record:
 
    | group | symbols | for example |
    |---|---|---|
@@ -262,11 +263,11 @@ when phase 5 starts.
    | compiler runtime | ~~9~~ done | `__udivsi3`, `__divdi3`, `__cxa_atexit` (ARMv6 has no divide instruction) |
    | copy, string | ~~11~~ done | `bcopy`, `memcpy`, `memset`, `strlen`, `_OSSwapInt16/32` |
    | threads, context switch and exceptions | ~~36~~ done | `machine_switch_context`, `machine_thread_create`, `call_continuation`, `thread_exception_return`, `sleh_*` |
-   | copyin/copyout | 8 | `copyin`, `copyout`, `copystr`, `copywithin` (need fault fixups; with the exception vectors) |
-   | debugger (kdp) | 24 | `kdp_machine_*`, `Debugger` |
-   | console and platform expert | 26 | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
-   | BSD machine-dependent | 17 | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
-   | commpage | 2 | `commpage_populate`, `commpage_set_timestamp` |
+   | copyin/copyout | ~~8~~ done | `copyin`, `copyout`, `copystr`, `copywithin` (direct for now; fault fixups later) |
+   | debugger (kdp) | ~~24~~ done | `kdp_machine_*`, `Debugger` |
+   | console and platform expert | ~~26~~ done | `PE_init_iokit`, `PE_boot_args`, `cnputc`, `kprintf`, `vc_*` |
+   | BSD machine-dependent | ~~17~~ done | `unix_syscall_return`, `sendsig`, `sigreturn`, `cdevsw`, `grade_binary` |
+   | commpage | ~~2~~ done | `commpage_populate`, `commpage_set_timestamp` |
 
    **Status (2026-12-19, later): the CPU, clock and run-time pieces are
    in; 211 undefined symbols became 114.** What went in:
@@ -344,7 +345,87 @@ when phase 5 starts.
      machine_task/inherit hooks.
    - Object-name note: the vector file is `vectors.s`, not `exception.s`,
      because `osfmk/kern/exception.c` already produces `exception.o`.
-   
+
+   **Status (2026-12-19, final): the full `mach_kernel` links and boots to
+   BSD init.** All 364 machine-dependent symbols are resolved;
+   `tools/xnu-make` produces `build/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel`
+   (armv6, 4.5 MB), `make full` embeds it in PiBoot as
+   `build/kernel.full.img`, and `make test-full` boots it on QEMU and checks
+   that it reaches Mach threads and BSD init. The QEMU boot milestones are:
+   - `arm_init()` runs the real start-up order: `cpu_bootstrap()`,
+     `PE_init_platform(FALSE)`, `printf_init()`/`panic_init()`,
+     `thread_bootstrap()`, `processor_bootstrap()`, `cpu_init()`,
+     `arm_vm_init()`, `arm_exception_init()`, `PE_create_console()` and
+     `machine_startup()` -> `kernel_bootstrap()`. `kernel_bootstrap()` runs
+     `vm_mem_bootstrap()`, `sched_init`, `ipc_bootstrap`, `machine_init`,
+     `clock_init`, `task_init`, `thread_init`, creates the kernel bootstrap
+     thread and switches to it through `load_context()`. That is the first
+     real ARM context switch and the first kernel thread
+     (`kernel_bootstrap_thread`) starts and runs its whole sequence.
+   - `PE_init_iokit()` now calls `StartIOKit()`. `IOLibInit()` and
+     `OSlibkernInit()` run the kernel's C++ constructors, the KLDBootstrap
+     constructor initializes `OSKext`, and IOKit creates the platform root.
+     `bsd_init()` starts (booter memory-map message, BSD copyright, MAC
+     framework, buffer headers).
+   - It stops in `IOPanicPlatform::start`:
+     `Unable to find driver for this platform: "RaspberryPi,Zero".`
+     The BCM2835 platform expert (with its CPU, interrupt-controller, timer
+     and device-tree binding) is the next piece. The kernel is a working
+     multiprocessing (single-core) Mach with a working VM, scheduler,
+     exception handlers, timer and IOKit runtime underneath that.
+   What went in for the link and the boot:
+   - `pexpert/arm/pe_bootargs.c`, `pe_kprintf.c`, `pe_init.c`,
+     `pe_stubs.c`: `PE_state`, `PE_boot_args`, `kprintf`/`PE_init_kprintf`
+     (serial + USB console), `PE_init_platform`, the console hooks,
+     `PE_init_iokit -> StartIOKit`, the timebase callback, and stubs for the
+     video console and panic dialog.
+   - `osfmk/arm/kdp_machdep.c`: `Debugger()` and the KDP machine hooks. KDP
+     register/memory/debug support is not real yet; `Debugger()` prints and
+     returns so `panic()` reaches its halt loop.
+   - `bsd/dev/arm`: `conf.c` (cdevsw major 0 console and major 12 km; no
+     block devices yet), `cons.c`, `km.c` (from PowerPC), `kern_machdep.c`
+     (`grade_binary` accepts only armv6), `stubs.c` (direct copyin/copyout,
+     no fault fixups yet), `systemcalls.c` (`unix_syscall_return`) and
+     `unix_signal.c` (`machine_exception`; `sendsig` panics and `sigreturn`
+     returns EINVAL until phase 5).
+   - `osfmk/arm/commpage/commpage.c`: the commpage functions are stubs; the
+     page at 0xFFFF4000 is not populated yet.
+   - `osfmk/arm/arm_init.c`: the full start-up path above;
+     `machine_routines.c`: `machine_conf()`/`machine_startup()`; `pcb.c`:
+     `machine_set_current_thread()` points `init_thread` at
+     `cpu_data_master`.
+   - `vm_init.c`/`startup.c`: the `*_kprintf` step traces are enabled while
+     the port is being brought up; `trap.c` prints the faulting PC, LR, SP
+     and a frame-pointer backtrace for kernel aborts. `make test` still passes
+     (atomics 23, mmu 24, crt/string 51, timer/irq 17, piload).
+   Problems found and fixed while booting:
+   - The ARM C++ pointer-to-member-function is two words: word 0 is the
+     function address (non-virtual) or vtable byte offset (virtual), and bit 0
+     of word 1 marks "virtual". That is neither the GCC 2.95 kext layout nor
+     the Itanium `+1` scheme the generic `_ptmf2ptf` uses. Added an ARM branch
+     to `OSMetaClass.h`; without it `IOWorkLoop::_maintRequest` was passed to
+     `IOCommandGate` as its small vtable offset (0x8C) and called as an
+     address.
+   - The user L1 table and `pmap_tt_object` are now made when the first user
+     pmap is created, not in `pmap_init()`. `pmap_init()` runs before
+     `zone_init()`, and `task_init()` creates (and immediately discards) a
+     user map before any task exists; the old order reached
+     `kmem_alloc_contig() -> vm_map_wire() -> vm_fault_enter()` with
+     `current_task()` NULL.
+   - `vm_map_offset_t` is 64-bit in the kernel. After that change the build
+     did not rebuild all users (an old `vm_resident.o` had 32-bit argument
+     layout, so `pmap_enter` saw shifted arguments). A clean rebuild of
+     `build/xnu` fixed it; assume header changes may need `rm -rf build/xnu`.
+   - PiBoot's device tree now carries `interrupt-controller`, `#interrupt-cells`,
+     `AAPL,phandle` and per-device `interrupt-parent`. Without them IOKit's
+     `IODTMapOneInterrupt` either looped forever or dereferenced a null
+     interrupt parent.
+   - `xnu/config/Makefile` now refers to the source export lists through
+     `$(SRCROOT)/config`. Symbolset generation still reports 42 names from
+     the Intel/PPC/Apple lists that do not exist in the ARM kernel (mostly
+     unsupported machine functions and C1 complete-object constructor
+     aliases). `mach_kernel` is produced and boots; the symbol sets are not
+     needed for this stage.
    **Locks (done).** `osfmk/arm/atomic.c` has the atomics (`hw_atomic_*`,
    `hw_compare_and_store`, `OSCompareAndSwap`, with LDREX/STREX; the
    64-bit ones with interrupts off, since plain ARMv6 lacks LDREXD), the

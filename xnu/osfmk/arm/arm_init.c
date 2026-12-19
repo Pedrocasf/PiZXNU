@@ -15,6 +15,60 @@
 #include <pexpert/arm/usbserial.h>
 #include <arm/early_io.h>
 
+#ifndef PIZXNU_EARLY_KERNEL
+#include <mach/mach_types.h>
+#include <kern/thread.h>
+#include <kern/processor.h>
+#include <kern/machine.h>
+#include <kern/misc_protos.h>
+#include <kern/debug.h>
+#include <kern/startup.h>
+#include <pexpert/pexpert.h>
+#include <arm/pmap.h>
+#include <arm/trap.h>
+#include <arm/machine_cpu.h>
+#include <machine/machine_routines.h>
+
+void machine_conf(void);
+void machine_startup(void);
+
+/*
+ * The ARM equivalent of i386_init()/ppc_init(): bring the platform up, turn
+ * on the real vm/pmap tables, and hand over to machine_startup() ->
+ * kernel_bootstrap() -> load_context() to start the first Mach thread.
+ *
+ * thread_bootstrap() installs init_thread as current_thread before
+ * arm_vm_init() because the pmap lock's preemption accounting lives in the
+ * thread; machine_set_current_thread() points it at cpu_data_master.
+ */
+static void
+arm_mach_init(boot_args *args)
+{
+	kprintf("PiZXNU: starting Mach\n");
+
+	cpu_bootstrap();
+	PE_init_platform(FALSE, args);
+
+	printf_init();
+	panic_init();
+	PE_init_kprintf(FALSE);
+	PE_init_printf(FALSE);
+
+	thread_bootstrap();
+	processor_bootstrap();
+	cpu_init();
+
+	arm_vm_init(args);
+	arm_exception_init();
+
+	PE_init_platform(TRUE, args);
+	PE_create_console();
+
+	machine_startup();
+	/*NOTREACHED*/
+}
+#endif
+
 void arm_init(boot_args *args) __attribute__((noreturn));
 
 extern void pe_arm_set_uart_base(uintptr_t vaddr);
@@ -297,6 +351,10 @@ arm_init(boot_args *args)
 	}
 #endif
 
+#ifndef PIZXNU_EARLY_KERNEL
+	arm_mach_init(args);
+	/*NOTREACHED*/
+#else
 	early_puts("Early boot done; stopping here until osfmk/arm can start Mach.\n");
 	early_puts("Heartbeat: ACT LED blinks at 1 Hz; twice a second once a USB host configures us.\n");
 	early_puts("Type here: characters echo back.\n");
@@ -348,4 +406,5 @@ arm_init(boot_args *args)
 		    (t < 100000 || (t >= 250000 && t < 350000)) : (t < 500000);
 		pe_arm_led_set(on);
 	}
+#endif
 }

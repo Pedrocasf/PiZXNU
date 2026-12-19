@@ -144,7 +144,21 @@ sleh_abort(arm_saved_state_t *state, int type)
 	state->fsr = fsr;
 	state->far = far;
 	va = trunc_page(far);
+	if (!saved_state_is_user(state)) {
+		uint32_t fp = state->r[7];
+		int i;
 
+		kprintf("ABORT: pc %08x far %08x fsr %08x cpsr %08x lr %08x sp %08x\n",
+		    state->pc, far, fsr, state->cpsr, state->lr, state->sp);
+		for (i = 0; i < 12; i++) {
+			if (fp < 0xC0000000u || fp >= 0xFFFF0000u ||
+			    (fp & 3) != 0)
+				break;
+			kprintf("  bt %d: fp %08x lr %08x\n", i, fp,
+			    *(uint32_t *)(fp + 4));
+			fp = *(uint32_t *)fp;
+		}
+	}
 	if (saved_state_is_user(state)) {
 		vm_map_t map = current_thread()->task->map;
 		pmap_t pmap = map->pmap;

@@ -334,6 +334,45 @@ _ptmf2ptf(const OSMetaClassBase *self, void (OSMetaClassBase::*func)(void))
     }
 }
 
+#elif defined(__arm__) && !defined(__LP64__)
+
+// PiZXNU: the ARM (AAPCS) pointer-to-member-function is two words:
+//   word 0: function address (non-virtual) or vtable byte offset (virtual)
+//   word 1: this adjustment, with bit 0 set to mean "virtual".
+// (The generic Itanium code below looks at bit 0 of word 0 and subtracts 1
+// from the vtable offset; neither matches this ABI. Without this, a virtual
+// callback such as IOWorkLoop::_maintRequest becomes the small vtable offset
+// and is called as an address.)
+
+static inline _ptf_t
+_ptmf2ptf(const OSMetaClassBase *self, void (OSMetaClassBase::*func)(void))
+{
+    union {
+        void (OSMetaClassBase::*fIn)(void);
+        struct {
+            uintptr_t fWord;
+            uintptr_t fAdjust;
+        } fptmf;
+    } map;
+
+    map.fIn = func;
+    if (map.fptmf.fAdjust & 1) {
+        // Virtual: fWord is the byte offset into the vtable.
+        union {
+            const OSMetaClassBase *fObj;
+            _ptf_t **vtablep;
+        } u;
+        if (map.fptmf.fAdjust != 1)
+            panic("Multiple inheritance is not supported");
+        u.fObj = self;
+        return *(_ptf_t *)(((uintptr_t)*u.vtablep) + map.fptmf.fWord);
+    }
+    if (map.fptmf.fAdjust != 0)
+        panic("Multiple inheritance is not supported");
+    // Non-virtual: fWord is the function address.
+    return (_ptf_t)map.fptmf.fWord;
+}
+
 #else /* !APPLE_KEXT_LEGACY_ABI */
 
 // Slightly less arcane and slightly less evil code to do

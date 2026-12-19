@@ -390,3 +390,24 @@ slave_machine_init(void *param)
 	cpu_machine_init();
 	clock_init();
 }
+
+void machine_conf(void);
+void machine_startup(void);
+
+void
+machine_conf(void)
+{
+	machine_info.memory_size = mem_size;
+}
+
+/*
+ * Called by arm_init() once the vm/pmap tables are live. Starts the Mach
+ * bootstrap thread through kernel_bootstrap().
+ */
+void
+machine_startup(void)
+{
+	machine_conf();
+	kernel_bootstrap();
+	/*NOTREACHED*/
+}

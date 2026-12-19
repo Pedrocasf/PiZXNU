@@ -7,7 +7,9 @@
  * Distributed under the Apple Public Source License 2.0, like the rest of xnu.
  */
 #include <stdint.h>
+#include <mach/boolean.h>
 #include <pexpert/arm/bcm2835.h>
+#include <pexpert/arm/usbserial.h>
 
 int  serial_init(void);
 void serial_putc(char c);
@@ -67,3 +69,78 @@ serial_getc(void)
 	dmb();
 	return c;
 }
+
+
+/*
+ * The console interface shared xnu code links against (osfmk/kern/printf.c,
+ * osfmk/console/serial_general.c). Both the PL011 and the polled USB serial
+ * console get every character; the USB side needs usbser_poll() to move the
+ * queue out of the controller.
+ */
+extern void usbser_poll(void);
+extern void usbser_putc(char c);
+extern int  usbser_getc(void);
+
+void	cnputc(char c);
+void	cnputc_unbuffered(char c);
+void	cnputcusr(char c);
+int	cngetc(void);
+int	_serial_getc(int unit, int line, boolean_t wait, boolean_t raw);
+
+void
+cnputc(char c)
+{
+	serial_putc(c);
+	usbser_putc(c);
+	usbser_poll();
+}
+
+void
+cnputc_unbuffered(char c)
+{
+	cnputc(c);
+}
+
+void
+cnputcusr(char c)
+{
+	cnputc(c);
+}
+
+int
+cngetc(void)
+{
+	int c = usbser_getc();
+
+	if (c >= 0)
+		return c;
+	return serial_getc();
+}
+
+/*
+ * The serial line discipline's character source. wait is honored by
+ * spinning with interrupts enabled; serial_keyboard_poll() passes wait=0.
+ */
+int
+_serial_getc(int unit, int line, boolean_t wait, boolean_t raw)
+{
+	int c;
+
+	(void)unit;
+	(void)line;
+	(void)raw;
+	for (;;) {
+		c = serial_getc();
+		if (c >= 0)
+			return c;
+		c = usbser_getc();
+		if (c >= 0)
+			return c;
+		if (!wait)
+			return -1;
+		usbser_poll();
+	}
+}
+
+uint32_t cons_ops_index = 0;	/* SERIAL_CONS_OPS */
+uint32_t nconsops = 1;

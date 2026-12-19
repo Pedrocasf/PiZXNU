@@ -260,7 +260,9 @@ pmap_tte(pmap_t pmap, vm_offset_t va)
 {
 	unsigned int i = va >> ARM_TT_L1_SHIFT;
 
-	return i < pmap->tte_entries ? &pmap->tte[i] : NULL;
+	if (pmap->tte == NULL || i >= pmap->tte_entries)
+		return NULL;
+	return &pmap->tte[i];
 }
 
 static inline pt_entry_t *
@@ -592,7 +594,6 @@ pmap_init(void)
 	pmap_zone = zinit(sizeof(struct pmap), 400 * sizeof(struct pmap), 4096, "pmap");
 	pv_zone = zinit(sizeof(pv_entry_t), 10000 * sizeof(pv_entry_t), 4096, "pv_list");
 	zone_change(pv_zone, Z_NOENCRYPT, TRUE);
-	pmap_tt_object = vm_object_allocate((vm_object_size_t)(gPhysBase + gPhysSize));
 	pmap_initialized = TRUE;
 }
 
@@ -708,6 +709,31 @@ tt1_free(tt_entry_t *tte)
 		kmem_free(kernel_map, (vm_offset_t)tte, ARM_TT_L1_USER_SIZE);
 }
 
+/*
+ * Make sure a user pmap has its first-level table. The table is created
+ * lazily so that a pmap made and destroyed before any mapping (task_init's
+ * throwaway kernel-task map) never needs kernel memory or current_task().
+ */
+static kern_return_t
+pmap_ensure_tte(pmap_t pmap)
+{
+	if (pmap->tte != NULL)
+		return KERN_SUCCESS;
+	pmap->tte = tt1_alloc();
+	if (pmap->tte == NULL)
+		return KERN_RESOURCE_SHORTAGE;
+	pmap->ttep = (pmap_paddr_t)kvtophys((vm_offset_t)pmap->tte);
+	if (arm_active_pmap == pmap) {
+		uint32_t s = arm_disable_interrupts();
+
+		arm_set_ttbr0(pmap->ttep | ARM_TTBR_ATTR);
+		arm_isb();
+		arm_tlb_flush_all();
+		arm_restore_interrupts(s);
+	}
+	return KERN_SUCCESS;
+}
+
 pmap_t
 pmap_create(vm_map_size_t size, __unused boolean_t is_64bit)
 {
@@ -715,16 +741,24 @@ pmap_create(vm_map_size_t size, __unused boolean_t is_64bit)
 
 	if (size != 0)
 		return PMAP_NULL;
+	/*
+	 * User page-table pages are held in one vm_object. Its allocation
+	 * needs zone_map, which only exists after zone_init(), so make it
+	 * on the first user pmap rather than in pmap_init().
+	 */
+	if (pmap_tt_object == VM_OBJECT_NULL)
+		pmap_tt_object = vm_object_allocate((vm_object_size_t)(gPhysBase + gPhysSize));
 	p = (pmap_t)zalloc(pmap_zone);
 	if (p == PMAP_NULL)
 		return PMAP_NULL;
 	bzero(p, sizeof(*p));
-	p->tte = tt1_alloc();
-	if (p->tte == NULL) {
-		zfree(pmap_zone, p);
-		return PMAP_NULL;
-	}
-	p->ttep = (pmap_paddr_t)kvtophys((vm_offset_t)p->tte);
+	/*
+	 * The L1 table is made on the first mapping (pmap_expand). Creating
+	 * it here would call kmem_alloc_contig() -> vm_map_wire() before
+	 * the first task exists, and vm_fault_enter() needs current_task().
+	 */
+	p->tte = NULL;
+	p->ttep = 0;
 	p->tte_entries = ARM_TT_L1_USER_SIZE / sizeof(tt_entry_t);
 	p->ref_count = 1;
 	p->nx_enabled = TRUE;
@@ -794,16 +828,18 @@ pmap_destroy(pmap_t pmap)
 	PMAP_UNLOCK();
 
 	/* Coarse-table pages: one per group, unless it is another pmap's. */
-	for (g = 0; g < PMAP_USER_GROUPS; g++) {
-		tt_entry_t t = pmap->tte[g * 4];
+	if (pmap->tte != NULL) {
+		for (g = 0; g < PMAP_USER_GROUPS; g++) {
+			tt_entry_t t = pmap->tte[g * 4];
 
-		if ((t & ARM_TTE_TYPE_MASK) != ARM_TTE_TYPE_TABLE)
-			continue;
-		if (pmap_group_nested(pmap, g * PMAP_NEST_GRAIN))
-			continue;
-		tt2_page_free(t & ARM_TTE_TABLE_MASK & ~PAGE_MASK);
+			if ((t & ARM_TTE_TYPE_MASK) != ARM_TTE_TYPE_TABLE)
+				continue;
+			if (pmap_group_nested(pmap, g * PMAP_NEST_GRAIN))
+				continue;
+			tt2_page_free(t & ARM_TTE_TABLE_MASK & ~PAGE_MASK);
+		}
+		tt1_free(pmap->tte);
 	}
-	tt1_free(pmap->tte);
 	zfree(pmap_zone, pmap);
 }
 
@@ -821,6 +857,8 @@ pmap_expand(pmap_t pmap, vm_offset_t va, unsigned int options)
 
 	if (pmap == kernel_pmap)
 		panic("pmap_expand: kernel address %08x has no page table", va);
+	if (pmap_ensure_tte(pmap) != KERN_SUCCESS)
+		return KERN_RESOURCE_SHORTAGE;
 	while ((m = vm_page_grab()) == VM_PAGE_NULL) {
 		if (options & PMAP_OPTIONS_NOWAIT)
 			return KERN_RESOURCE_SHORTAGE;
@@ -1366,7 +1404,8 @@ pmap_switch(pmap_t pmap)
 			 */
 			arm_set_contextidr(PMAP_ASID_KERNEL);
 			arm_isb();
-			arm_set_ttbr0(pmap->ttep | ARM_TTBR_ATTR);
+			arm_set_ttbr0((pmap->ttep != 0 ? pmap->ttep : empty_ttep) |
+			    ARM_TTBR_ATTR);
 			arm_isb();
 			arm_set_contextidr(pmap->asid);
 			arm_isb();
@@ -1390,9 +1429,12 @@ pmap_nest(pmap_t grand, pmap_t subord, addr64_t vstart, addr64_t nstart, uint64_
 	    vstart + size > ARM_USER_VA_LIMIT || grand == kernel_pmap || subord == kernel_pmap)
 		return KERN_INVALID_VALUE;
 
+	if (pmap_ensure_tte(grand) != KERN_SUCCESS)
+		return KERN_RESOURCE_SHORTAGE;
+
 	/* The shared pmap gets all its tables now: later ones wouldn't be seen. */
 	for (va = (vm_offset_t)vstart; va < vstart + size; va += PMAP_NEST_GRAIN) {
-		while (pmap_tte(subord, va) != NULL &&
+		while (pmap_tte(subord, va) == NULL ||
 		    (*pmap_tte(subord, va) & ARM_TTE_TYPE_MASK) != ARM_TTE_TYPE_TABLE) {
 			kr = pmap_expand(subord, va, 0);
 			if (kr != KERN_SUCCESS)
@@ -1443,6 +1485,8 @@ pmap_unnest(pmap_t grand, addr64_t vaddr, uint64_t size)
 
 	if (grand == PMAP_NULL || grand == kernel_pmap)
 		return KERN_INVALID_ARGUMENT;
+	if (grand->tte == NULL)
+		return KERN_SUCCESS;
 	va = (vm_offset_t)(vaddr & ~(uint64_t)(PMAP_NEST_GRAIN - 1));
 	end = (vaddr + size >= ARM_USER_VA_LIMIT) ? ARM_USER_VA_LIMIT :
 	    (vm_offset_t)((vaddr + size + PMAP_NEST_GRAIN - 1) & ~(uint64_t)(PMAP_NEST_GRAIN - 1));
