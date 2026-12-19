@@ -5,9 +5,9 @@ kernel, the kernel turns the MMU on, prints what it was handed, and then
 blinks the green ACT LED forever while serving its consoles. No Mach, BSD or
 iOS code runs yet.
 
-**Status:** the 1 Hz heartbeat was verified on a real Pi Zero on 2026-12-18.
-Not yet checked on hardware: the serial output against the sample below, and
-the USB console (QEMU can't emulate the Pi as a USB device).
+**Status:** verified on a real Pi Zero on 2026-12-18: the LED heartbeat and
+the USB console, which enumerated and showed the boot output. The GPIO serial
+port hasn't been tried on hardware.
 
 ## What you need
 

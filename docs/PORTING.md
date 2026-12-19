@@ -93,10 +93,9 @@ when phase 5 starts.
 1. **Early boot.** Done. PiBoot loader, a minimal `__start`, a UART console,
    tested on QEMU `raspi0` (`make test`) and on a real Pi Zero on 2026-12-18:
    the ACT LED heartbeat confirmed the kernel running at `0xC0000000` with
-   the MMU and caches on. Serial output from the real board hasn't been
-   captured yet. Bring-up also has a polled USB serial console (CDC-ACM on
-   the OTG port, `pexpert/arm/pe_usbserial.c`), not yet tried on hardware;
-   it becomes an IOKit driver later.
+   the MMU and caches on. Bring-up also has a polled USB serial console
+   (CDC-ACM on the OTG port, `pexpert/arm/pe_usbserial.c`), which worked on
+   the board the same day. It becomes an IOKit driver later.
 2. **Build system.** Make `make TARGET_CONFIGS="development arm bcm2835"` get
    through configuration, header export and MIG; add the `MASTER.arm`,
    `files.arm` and `Makefile.arm` files and the `mach/arm` headers. Then get
