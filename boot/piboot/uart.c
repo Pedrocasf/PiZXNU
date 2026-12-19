@@ -52,3 +52,10 @@ void uart_putc(char c)
 		;
 	mmio_write(UART(PL011_DR), (uint32_t)(unsigned char)c);
 }
+
+int uart_getc(void)
+{
+	if (mmio_read(UART(PL011_FR)) & PL011_FR_RXFE)
+		return -1;
+	return (int)(mmio_read(UART(PL011_DR)) & 0xff);
+}

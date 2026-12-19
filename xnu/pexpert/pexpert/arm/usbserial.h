@@ -37,6 +37,13 @@ void usbser_poll(void);
 void usbser_putc(char c);
 /* A byte the host sent, or -1. */
 int  usbser_getc(void);
+/* Up to len bytes the host sent; returns how many. Host -> Pi is lossless. */
+uint32_t usbser_read(uint8_t *buf, uint32_t len);
+/*
+ * Sends what is still queued (for up to drain_timeout_us), then disconnects
+ * from the bus, so the next stage can bring the controller up afresh.
+ */
+void usbser_shutdown(uint32_t drain_timeout_us);
 enum usbser_state usbser_state(void);
 /* Bytes queued but not yet taken by the host. */
 uint32_t usbser_pending(void);

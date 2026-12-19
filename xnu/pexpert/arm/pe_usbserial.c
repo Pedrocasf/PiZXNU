@@ -147,7 +147,7 @@ static const char *const strings[] = { 0, "PiZXNU", "PiZXNU console", "0001" };
 
 /* ---- State ---- */
 #define TX_RING		16384	/* power of two */
-#define RX_RING		256	/* power of two */
+#define RX_RING		4096	/* power of two */
 
 static struct {
 	uintptr_t base;
@@ -162,6 +162,12 @@ static struct {
 	uint32_t tx_head, tx_tail;	/* free-running; index with & (TX_RING - 1) */
 	uint8_t rx[RX_RING];
 	uint32_t rx_head, rx_tail;
+	/*
+	 * EP1 OUT is only re-armed while the RX ring has room for a whole
+	 * packet; until then the host gets NAKs and retries. That makes the
+	 * host -> Pi direction lossless (the kernel loader relies on it).
+	 */
+	int ep1_out_paused;
 } us;
 
 /* BCM2835 peripheral reads can be reordered across peripherals: fence them. */
@@ -309,6 +315,18 @@ string_desc(uint8_t index, uint8_t *out)
 }
 
 static void
+ep1_out_arm(void)
+{
+	if (RX_RING - (us.rx_head - us.rx_tail) < BULK_MPS) {
+		us.ep1_out_paused = 1;
+		return;
+	}
+	us.ep1_out_paused = 0;
+	wr(DOEPTSIZ(1), TSIZ_PKTCNT(1) | BULK_MPS);
+	wr(DOEPCTL(1), rd(DOEPCTL(1)) | EPCTL_EPENA | EPCTL_CNAK);
+}
+
+static void
 activate_endpoints(void)
 {
 	uint32_t txf1 = us.dedicated_fifos ? 1 : 0;	/* shared mode: non-periodic FIFO */
@@ -318,9 +336,8 @@ activate_endpoints(void)
 	    EPCTL_SETD0PID | EPCTL_SNAK);
 	wr(DIEPCTL(2), 8 | EPCTL_USBACTEP | EPCTL_TYPE_INTR | EPCTL_TXFNUM(txf2) |
 	    EPCTL_SETD0PID | EPCTL_SNAK);
-	wr(DOEPTSIZ(1), TSIZ_PKTCNT(1) | BULK_MPS);
-	wr(DOEPCTL(1), BULK_MPS | EPCTL_USBACTEP | EPCTL_TYPE_BULK | EPCTL_SETD0PID |
-	    EPCTL_EPENA | EPCTL_CNAK);
+	wr(DOEPCTL(1), BULK_MPS | EPCTL_USBACTEP | EPCTL_TYPE_BULK | EPCTL_SETD0PID);
+	ep1_out_arm();
 }
 
 static void
@@ -484,8 +501,7 @@ rx_packet(void)
 		break;
 	case PKTSTS_OUT_DONE:
 		if (ep == 1) {
-			wr(DOEPTSIZ(1), TSIZ_PKTCNT(1) | BULK_MPS);
-			wr(DOEPCTL(1), rd(DOEPCTL(1)) | EPCTL_EPENA | EPCTL_CNAK);
+			ep1_out_arm();
 		} else if (ep == 0) {
 			ep0_arm_out();
 		}
@@ -527,6 +543,8 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	us.base = usb_base;
 	us.clo = (volatile uint32_t *)timer_clo;
 	us.state = USBSER_OFF;
+	us.rx_head = us.rx_tail = 0;
+	us.ep1_out_paused = 0;
 	/* 115200 8N1, reported to hosts that ask; the USB link ignores it. */
 	us.line_coding[0] = 0x00; us.line_coding[1] = 0xC2; us.line_coding[2] = 0x01;
 	us.line_coding[3] = 0x00; us.line_coding[4] = 0; us.line_coding[5] = 0;
@@ -608,6 +626,8 @@ usbser_poll(void)
 	}
 	/* Interrupt bits are set whether or not they are masked; keep them clear. */
 	wr(DIEPINT(0), 0xFF);
+	if (us.ep1_out_paused && us.state >= USBSER_CONFIGURED)
+		ep1_out_arm();
 	tx_kick();
 	dmb();
 }
@@ -625,6 +645,29 @@ usbser_getc(void)
 	if (us.rx_tail == us.rx_head)
 		return -1;
 	return us.rx[us.rx_tail++ & (RX_RING - 1)];
+}
+
+uint32_t
+usbser_read(uint8_t *buf, uint32_t len)
+{
+	uint32_t n = 0;
+	while (n < len && us.rx_tail != us.rx_head)
+		buf[n++] = us.rx[us.rx_tail++ & (RX_RING - 1)];
+	return n;
+}
+
+void
+usbser_shutdown(uint32_t drain_timeout_us)
+{
+	if (us.state == USBSER_OFF)
+		return;
+	uint32_t start = now_us();
+	while (us.state >= USBSER_CONFIGURED && now_us() - start < drain_timeout_us &&
+	    (us.tx_head != us.tx_tail || (rd(DIEPCTL(1)) & EPCTL_EPENA)))
+		usbser_poll();
+	wr(DCTL, rd(DCTL) | DCTL_SFTDISCON);	/* the host sees an unplug */
+	dmb();
+	us.state = USBSER_OFF;
 }
 
 enum usbser_state

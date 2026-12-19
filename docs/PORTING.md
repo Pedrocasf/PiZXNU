@@ -39,6 +39,8 @@ VideoCore firmware (bootcode.bin, start.elf)
   -> kernel.img = PiBoot, loaded at 0x8000, ARM mode, MMU off
        - UART and early console
        - reads RAM size and the framebuffer from the mailbox
+       - opens a 3 s load window: a host can send a kernel (or a new PiBoot)
+         over the USB console or the UART instead (tools/piload, loader.c)
        - builds an Apple-style flattened IODeviceTree for the BCM2835
        - copies the Mach-O kernel to its physical load address
        - fills an iOS ARM `boot_args` struct

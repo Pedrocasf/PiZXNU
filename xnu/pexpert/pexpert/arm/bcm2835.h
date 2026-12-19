@@ -47,6 +47,20 @@
 /* Green ACT LED on the Pi Zero / Zero W: GPIO 47, lit when driven low. */
 #define BCM2835_ACT_LED_GPIO	47
 
+/* Power manager watchdog: used to reset the board. */
+#define BCM2835_PM_BASE		(BCM2835_PERIPH_BASE + 0x100000)
+#define PM_RSTC			0x1C
+#define PM_WDOG			0x24
+#define PM_PASSWORD		0x5A000000u
+#define PM_RSTC_WRCFG_MASK	0x00000030u
+#define PM_RSTC_WRCFG_FULL	0x00000020u
+
+/*
+ * Host tools (tools/piload) send this on a console to ask a running PiZXNU
+ * kernel to reset the board, so that PiBoot's load window opens again.
+ */
+#define PIZXNU_RESET_MAGIC	"PZXR"
+
 /* VideoCore mailbox (offsets) */
 #define MBOX_READ		0x00
 #define MBOX_STATUS		0x18

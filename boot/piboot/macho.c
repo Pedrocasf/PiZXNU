@@ -24,7 +24,7 @@ struct thread_command {
 };
 
 int macho_load(const void *image, size_t size, uint32_t virt_base, uint32_t phys_base,
-	       struct loaded_kernel *out)
+	       uint32_t phys_limit, struct loaded_kernel *out)
 {
 	const uint8_t *base = image;
 	const struct mach_header *mh = image;
@@ -47,6 +47,9 @@ int macho_load(const void *image, size_t size, uint32_t virt_base, uint32_t phys
 			if (sc->fileoff + sc->filesize > size)
 				panic("segment %s runs past the end of the image", sc->segname);
 			uint32_t pa = sc->vmaddr - virt_base + phys_base;
+			if (sc->vmsize > phys_limit - pa || pa >= phys_limit)
+				panic("segment %s (%p + %x) runs past %p", sc->segname, pa,
+				      sc->vmsize, phys_limit);
 			printf("  %s%s %p -> phys %p (%x file, %x vm)\n", sc->segname,
 			       strlen(sc->segname) < 8 ? "\t" : "", sc->vmaddr, pa,
 			       sc->filesize, sc->vmsize);

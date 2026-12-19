@@ -11,6 +11,7 @@ void pe_arm_set_periph_base(uintptr_t vaddr);
 void pe_arm_led_set(int on);
 void pe_arm_delay_us(uint32_t us);
 uint32_t pe_arm_now_us(void);
+void pe_arm_reset(void) __attribute__((noreturn));
 
 static uintptr_t periph_base;	/* virtual address of BCM2835_PERIPH_BASE */
 
@@ -68,4 +69,18 @@ pe_arm_now_us(void)
 	uint32_t t = *reg(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO);
 	dmb();
 	return t;
+}
+
+/* Full board reset through the power manager watchdog (about 150 us). */
+void
+pe_arm_reset(void)
+{
+	dmb();
+	*reg(BCM2835_PM_BASE + PM_WDOG) = PM_PASSWORD | 10;
+	uint32_t rstc = *reg(BCM2835_PM_BASE + PM_RSTC);
+	*reg(BCM2835_PM_BASE + PM_RSTC) = PM_PASSWORD | (rstc & ~PM_RSTC_WRCFG_MASK) |
+	    PM_RSTC_WRCFG_FULL;
+	dmb();
+	for (;;)
+		__asm__ volatile("mcr p15, 0, %0, c7, c0, 4" :: "r"(0));	/* wait for interrupt */
 }

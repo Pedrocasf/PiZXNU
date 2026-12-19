@@ -73,7 +73,42 @@ COM port). The baud rate doesn't matter over USB. Everything printed since
 power-on is buffered, so opening the port late loses nothing: you get
 PiBoot's log first, then the kernel's. Characters you type are echoed back.
 
-## 2b. Serial adapter on the GPIO header (alternative)
+## 2b. Sending kernels over USB (no SD card swaps)
+
+The SD card only needs PiBoot once. After that, every new kernel goes over the
+USB cable from section 2a:
+
+```sh
+make early && tools/piload
+```
+
+`tools/piload` sends `build/mach_kernel.early` and then shows the console
+(output and typing), following the port as the Pi re-enumerates. It works
+from WSL (it runs `tools/piload.ps1` in Windows PowerShell, which owns the COM
+port), on Windows directly (`powershell -ExecutionPolicy Bypass -File
+tools\piload.ps1 build\mach_kernel.early`) and on Linux or macOS
+(`tools/piload.py`, standard library only). Close any other terminal that has
+the port open first; piload says so if one does.
+
+How it works: for 3 seconds after power-on (the LED flickers quickly) PiBoot
+opens a *load window* on the USB console and the GPIO UART. If a host sends
+an image in that time, PiBoot checks its CRC and boots it instead of the
+kernel built into `kernel.img`; otherwise it boots the built-in one as before.
+If the Pi is already running a PiZXNU kernel, piload first sends it `PZXR`,
+which makes it reset the board through the watchdog, so you never have to
+replug the cable. Received kernels last until the next reset: the SD card is
+never written.
+
+- `tools/piload --piboot` sends a whole `build/kernel.img`, i.e. a new
+  PiBoot (with its own built-in kernel), and starts it. Use this to try
+  PiBoot changes; copy `kernel.img` to the card only to keep them.
+- `piload=<seconds>` in `cmdline.txt` changes the window (`piload=0` turns
+  it off). The window also stays open 3 s past the moment the host opens the
+  port, so a slow enumeration doesn't miss it.
+- Over the GPIO UART it works too (`tools/piload.py --port /dev/ttyUSB0`),
+  at about 11 KB/s. `make test` exercises this path on QEMU.
+
+## 2c. Serial adapter on the GPIO header (alternative)
 
 Using the 40-pin header, with pin 1 the corner pin next to the SD card slot:
 
@@ -100,7 +135,9 @@ from QEMU):
 ```
 PiBoot for PiZXNU (BCM2835), machine c42, atags 0x00000100
 ARM RAM 0x00000000-0x1c000000 (448 MB), board revision 9000c1, USB powered
-Loading Mach-O kernel (32428 bytes):
+Load window open for 3 s (USB console or UART; tools/piload)
+Load window closed, nothing received
+Loading embedded Mach-O kernel (32828 bytes):
   __TEXT	 0xc0001000 -> phys 0x01001000 (4000 file, 4000 vm)
   __DATA	 0xc0008000 -> phys 0x01008000 (0 file, d000 vm)
   __LINKEDIT 0xc0015000 -> phys 0x01015000 (eac file, 1000 vm)
@@ -120,8 +157,11 @@ Type here: characters echo back.
 [usb] port opened on the host
 ```
 
-Over USB, PiBoot's log ends at "Handing over to the kernel"; its last three
-lines appear only on the GPIO serial port.
+PiBoot's whole log now reaches the USB console too: PiBoot runs it during the
+load window, disconnects just before entering the kernel, and the kernel
+connects again and replays the log. On the host that looks like the port
+going away for a moment; `tools/piload` follows it, and PuTTY needs
+reopening.
 
 ## Reading the ACT LED
 
@@ -129,8 +169,9 @@ lines appear only on the GPIO serial port.
 | --- | --- |
 | Never lights | The firmware didn't start PiBoot: check the files, the FAT32 format, and that it's a BCM2835 board. |
 | A few blinks, then off | The firmware's own error codes; look up the count in the Raspberry Pi documentation's "LED warning flash codes". |
+| Fast flicker, 3 s | PiBoot's load window: it is waiting for `tools/piload` (section 2b). |
 | Solid on | PiBoot started but the kernel never reached its heartbeat: it stopped in PiBoot, or between the MMU coming on and `arm_init`. The serial log shows which. |
-| Fast blink (5 Hz) | PiBoot panicked. The reason is on the serial port, and on the USB console, which PiBoot starts when it panics. |
+| Fast blink (5 Hz) | PiBoot panicked. The reason is on the serial port and the USB console. `tools/piload` can still reset it from there. |
 | Single blink, once a second | The kernel is running at `0xC0000000` with the MMU and caches on. No USB host has set it up (yet). |
 | Double blink, once a second | Same, and your computer has configured the USB serial device: the COM port / `ttyACM` exists. |
 

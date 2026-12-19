@@ -22,3 +22,9 @@ make sdcard                     # build/sdcard/: firmware + kernel.img for a rea
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
 console is available over the Pi Zero's "USB" port (it shows up as a serial
 port on your computer) and on the GPIO serial pins.
+
+Once PiBoot is on the SD card, new kernels go over that same USB cable:
+
+```sh
+make early && tools/piload      # reset the Pi, send build/mach_kernel.early, show the console
+```

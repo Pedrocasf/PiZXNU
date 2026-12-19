@@ -4,15 +4,48 @@
  * an Apple device tree and boot_args after it, and enters the kernel with the
  * MMU off and r0 = &boot_args (physical).
  *
+ * Before that it opens a load window (loader.c) in which a host can send a
+ * kernel, or a whole new PiBoot image, over USB or the UART instead.
+ *
  * Physical layout from KERNEL_PHYS_BASE:
  *   [page 0: unused, the kernel links at virtBase + 0x1000]
  *   [kernel segments][device tree][boot_args]  <- topOfKernelData
+ *   ...
+ *   [STAGING_BASE: an image received by the loader, up to STAGING_MAX]
  */
 #include "piboot.h"
+#include <pexpert/arm/usbserial.h>
 
 extern const uint8_t kernel_blob_start[], kernel_blob_end[];
 
 int usb_powered;
+
+#define STAGING_BASE	0x08000000u	/* 128 MB: kernels must end below this */
+#define STAGING_MAX	(64u << 20)
+#define LOAD_WINDOW_S	3		/* default; "piload=<seconds>" on the command line */
+
+static int strncmp_(const char *a, const char *b, size_t n)
+{
+	for (; n; n--, a++, b++)
+		if (*a != *b || !*a)
+			return (unsigned char)*a - (unsigned char)*b;
+	return 0;
+}
+
+/* Value of "key=<decimal>" in the command line, or def. */
+static uint32_t cmdline_uint(const char *cmd, const char *key, uint32_t def)
+{
+	size_t kl = strlen(key);
+	for (const char *p = cmd; p && *p; p++) {
+		if ((p == cmd || p[-1] == ' ') && strncmp_(p, key, kl) == 0 && p[kl] == '=') {
+			uint32_t v = 0;
+			for (p += kl + 1; *p >= '0' && *p <= '9'; p++)
+				v = v * 10 + (uint32_t)(*p - '0');
+			return v;
+		}
+	}
+	return def;
+}
 
 #define ATAG_CORE	0x54410001u
 #define ATAG_CMDLINE	0x54410009u
@@ -36,7 +69,6 @@ static const char *atags_cmdline(uint32_t atags)
 
 void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 {
-	(void)r0;
 	led_init();
 	led_set(1);		/* solid: PiBoot is running */
 	uart_init();
@@ -50,13 +82,32 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	usb_powered = mbox_power_on(MBOX_POWER_USB) == 0;
 	printf("ARM RAM %p-%p (%u MB), board revision %x, USB %s\n", mem_base,
 	       mem_base + mem_size, mem_size >> 20, rev, usb_powered ? "powered" : "unavailable");
-	if (mem_base != 0 || mem_size <= KERNEL_PHYS_BASE)
+	if (mem_base != 0 || mem_size < STAGING_BASE + STAGING_MAX)
 		panic("unexpected memory layout");
+	console_usb_start();
 
-	uint32_t blob_size = (uint32_t)(kernel_blob_end - kernel_blob_start);
-	printf("Loading Mach-O kernel (%u bytes):\n", blob_size);
+	const char *cmd = atags_cmdline(atags);
+	const uint8_t *image = kernel_blob_start;
+	uint32_t image_len = (uint32_t)(kernel_blob_end - kernel_blob_start);
+	uint32_t phys_limit = mem_base + mem_size;
+	const char *source = "embedded";
+	struct loaded_image li;
+	if (loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u, STAGING_BASE,
+			  STAGING_MAX, &li) == 0) {
+		if (li.type == 1) {
+			printf("Starting the received PiBoot\n\n");
+			usbser_shutdown(200000);
+			piboot_chain((uint32_t)li.data, r0, machine, atags);
+		}
+		image = li.data;
+		image_len = li.len;
+		phys_limit = STAGING_BASE;
+		source = "received";
+	}
+
+	printf("Loading %s Mach-O kernel (%u bytes):\n", source, image_len);
 	struct loaded_kernel k;
-	macho_load(kernel_blob_start, blob_size, ARM_KERNEL_VIRT_BASE, KERNEL_PHYS_BASE, &k);
+	macho_load(image, image_len, ARM_KERNEL_VIRT_BASE, KERNEL_PHYS_BASE, phys_limit, &k);
 
 	uint32_t dt_phys = round_page(k.phys_end);
 	printf("Handing over to the kernel\n");
@@ -76,12 +127,13 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	ba->machineType = kBootMachineBCM2835;
 	ba->deviceTreeP = (void *)(dt_phys - KERNEL_PHYS_BASE + ARM_KERNEL_VIRT_BASE);
 	ba->deviceTreeLength = dt_len;
-	const char *cmd = atags_cmdline(atags);
 	strlcpy_(ba->CommandLine, cmd ? cmd : "debug=0x8 serial=3", BOOT_LINE_LENGTH);
 
 	printf("Device tree %p (%u bytes), boot_args %p, top of kernel data %p\n",
 	       dt_phys, dt_len, ba_phys, ba->topOfKernelData);
 	printf("Command line: %s\n", ba->CommandLine);
 	printf("Entering kernel at %p\n\n", k.entry_phys);
+	/* The kernel brings the USB console up again; the host sees a replug. */
+	usbser_shutdown(200000);
 	piboot_jump(k.entry_phys, ba_phys);
 }

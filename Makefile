@@ -2,7 +2,8 @@
 #
 #   make early   PiBoot + the early-boot ARM kernel -> build/kernel.img, build/piboot.elf
 #   make qemu    boot build/piboot.elf on QEMU's raspi0 (serial on stdio; Ctrl-A X quits)
-#   make test    boot it headless and check the serial log (boot/qemu-smoke.sh)
+#   make test    boot it headless and check the serial log (boot/qemu-smoke.sh),
+#                then send kernels into PiBoot's load window (boot/qemu-piload.sh)
 #   make sdcard  build/sdcard/: everything for the FAT boot partition of a real Pi Zero
 #
 # The early kernel is built straight from its xnu sources here, until the XNU
@@ -87,6 +88,7 @@ qemu: $(BUILD)/kernel.img
 
 test: $(BUILD)/kernel.img
 	boot/qemu-smoke.sh
+	boot/qemu-piload.sh
 
 $(FW_CACHE)/%:
 	@mkdir -p $(FW_CACHE)

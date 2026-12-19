@@ -25,6 +25,7 @@ extern void pe_arm_set_periph_base(uintptr_t vaddr);
 extern void pe_arm_led_set(int on);
 extern void pe_arm_delay_us(uint32_t us);
 extern uint32_t pe_arm_now_us(void);
+extern void pe_arm_reset(void) __attribute__((noreturn));
 
 /* Console output goes to the PL011 and to the USB serial console. */
 static void
@@ -252,6 +253,8 @@ arm_init(boot_args *args)
 	 */
 	uint32_t period_start = pe_arm_now_us();
 	enum usbser_state last = usbser_state();
+	static const char reset_magic[] = PIZXNU_RESET_MAGIC;
+	unsigned reset_match = 0;
 	for (;;) {
 		usbser_poll();
 
@@ -266,6 +269,14 @@ arm_init(boot_args *args)
 		if (c < 0)
 			c = serial_getc();
 		if (c >= 0) {
+			/* tools/piload asks for a reset to reach PiBoot's load window. */
+			reset_match = (c == reset_magic[reset_match]) ? reset_match + 1 :
+			    (c == reset_magic[0]);
+			if (reset_match == sizeof(reset_magic) - 1) {
+				early_puts("\n[piload] reset requested, rebooting into PiBoot\n");
+				usbser_shutdown(200000);
+				pe_arm_reset();
+			}
 			if (c == '\r')
 				early_puts("\n");
 			else

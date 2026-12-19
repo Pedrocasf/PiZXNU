@@ -16,7 +16,7 @@ run() { # name image expected-cmdline [qemu args...]
     local name=$1 image=$2 cmdline=$3 log="$root/build/serial-$1.log"
     shift 3
     rm -f "$log"
-    timeout "${QEMU_TIMEOUT:-5}" "$qemu" -M raspi0 -kernel "$image" "$@" \
+    timeout "${QEMU_TIMEOUT:-8}" "$qemu" -M raspi0 -kernel "$image" "$@" \
         -serial "file:$log" -display none -monitor none 2>/dev/null || true
     local bad=0
     for want in "Entering kernel at" "PiZXNU: XNU 1504 ARM kernel, running at virtual 0xc" \

@@ -46,6 +46,8 @@ void panic(const char *fmt, ...) __attribute__((noreturn));
 /* uart.c */
 void uart_init(void);
 void uart_putc(char c);
+int uart_getc(void);
+void board_reset(void) __attribute__((noreturn));
 
 /* led.c: ACT LED status and system-timer delays */
 void led_init(void);
@@ -66,6 +68,18 @@ extern uint32_t piboot_log_len;
 
 /* main.c: set once the USB block is powered, so panic() may use it. */
 extern int usb_powered;
+/* lib.c: set once the USB console is up; printf() then mirrors to it. */
+extern int usb_up;
+void console_usb_start(void);
+
+/* loader.c */
+struct loaded_image {
+	uint32_t type;		/* 0: Mach-O kernel, 1: PiBoot image */
+	const uint8_t *data;
+	uint32_t len;
+};
+int loader_window(uint32_t wait_us, uint32_t staging, uint32_t staging_size,
+		  struct loaded_image *out);
 
 /* macho.c */
 struct loaded_kernel {
@@ -73,7 +87,7 @@ struct loaded_kernel {
 	uint32_t phys_end;	/* physical end of the highest segment */
 };
 int macho_load(const void *image, size_t size, uint32_t virt_base, uint32_t phys_base,
-	       struct loaded_kernel *out);
+	       uint32_t phys_limit, struct loaded_kernel *out);
 
 /* devtree.c */
 uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t mem_size,
@@ -81,5 +95,7 @@ uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t m
 
 /* start.S */
 void piboot_jump(uint32_t entry, uint32_t boot_args_phys) __attribute__((noreturn));
+/* Starts another PiBoot image at addr with the firmware's r0-r2. */
+void piboot_chain(uint32_t addr, uint32_t r0, uint32_t r1, uint32_t r2) __attribute__((noreturn));
 
 #endif

@@ -81,3 +81,22 @@ piboot_jump:
 	mcr	p15, 0, r1, c7, c5, 6	/* flush branch predictor */
 	mcr	p15, 0, r1, c7, c5, 4	/* flush prefetch buffer */
 	bx	r4
+
+/*
+ * void piboot_chain(uint32_t addr, uint32_t r0, uint32_t r1, uint32_t r2)
+ * Starts a PiBoot image received by the loader. It relocates itself to
+ * 0x8000 (see _start), so it may sit anywhere outside 0x8000-0x01000000.
+ */
+	.globl piboot_chain
+piboot_chain:
+	mov	r4, r0
+	mov	r0, r1
+	mov	r1, r2
+	mov	r2, r3
+	mov	r3, #0
+	mcr	p15, 0, r3, c7, c10, 0	/* clean D-cache */
+	mcr	p15, 0, r3, c7, c10, 4	/* DSB */
+	mcr	p15, 0, r3, c7, c5, 0	/* invalidate I-cache */
+	mcr	p15, 0, r3, c7, c5, 6	/* flush branch predictor */
+	mcr	p15, 0, r3, c7, c5, 4	/* flush prefetch buffer */
+	bx	r4

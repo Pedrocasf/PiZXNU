@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Sends a kernel to PiBoot's load window and shows the console.
+#   tools/piload [--piboot] [--no-monitor] [--port PORT] [FILE]
+# FILE defaults to build/mach_kernel.early (build/kernel.img with --piboot).
+# Under WSL the Pi's USB serial port belongs to Windows, so this runs
+# tools/piload.ps1 there; elsewhere it runs tools/piload.py.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+piboot=0 monitor=1 port="" file=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --piboot) piboot=1 ;;
+        --no-monitor) monitor=0 ;;
+        --port) port="$2"; shift ;;
+        -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+        *) file="$1" ;;
+    esac
+    shift
+done
+[ -n "$file" ] || file="$root/build/$([ $piboot = 1 ] && echo kernel.img || echo mach_kernel.early)"
+[ -f "$file" ] || { echo "piload: $file not found (run make)" >&2; exit 1; }
+
+ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+if grep -qi microsoft /proc/version 2>/dev/null && [ -x "$ps" ] && [[ "$port" != /dev/* && "$port" != unix:* ]]; then
+    args=(-NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$root/tools/piload.ps1")" "$(wslpath -w "$file")")
+    [ $piboot = 1 ] && args+=(-PiBoot)
+    [ $monitor = 0 ] && args+=(-NoMonitor)
+    [ -n "$port" ] && args+=(-Port "$port")
+    exec "$ps" "${args[@]}"
+fi
+args=("$file")
+[ $piboot = 1 ] && args+=(--piboot)
+[ $monitor = 0 ] && args+=(--no-monitor)
+[ -n "$port" ] && args+=(--port "$port")
+exec python3 "$root/tools/piload.py" "${args[@]}"
