@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""Build a minimal, empty HFS+ volume for PiZXNU's ramdisk root.
+
+The volume has the minimum catalog needed to mount plus a /dev folder: the
+root folder, /dev, and their folder-thread records.  There are no files yet;
+the point of this image is to exercise the whole ramdisk path (PiBoot
+ATAG_INITRD2 -> /chosen/memory-map -> mdev -> bsd root -> HFS+) before a real
+iOS root filesystem is available.
+
+Everything is written in HFS+'s on-disk big-endian order.  The layout is:
+
+    block 0          volume header (at byte 1024)
+    blocks 1-2       extents overflow B-tree (header node + empty leaf)
+    blocks 3-4       catalog B-tree (header node + leaf with 2 records)
+    block 5          allocation bitmap
+    last block       alternate volume header (at volume_size - 1024)
+    blocks 6..1022   free
+"""
+
+import argparse
+import struct
+import sys
+from datetime import datetime, timezone
+
+BLOCK_SIZE = 4096
+HFS_EPOCH_OFFSET = 2082844800  # seconds from 1904-01-01 to 1970-01-01
+
+KBT_LEAF_NODE = -1
+KBT_HEADER_NODE = 1
+
+KHFSPLUS_FOLDER_RECORD = 1
+KHFSPLUS_FOLDER_THREAD_RECORD = 3
+
+KHFSPLUS_SIG_WORD = 0x482B  # 'H+'
+KHFSPLUS_VERSION = 4
+
+KHFSPLUS_VOLUME_UNMOUNTED_BIT = 8
+KHFSPLUS_VOLUME_UNMOUNTED_MASK = 1 << KHFSPLUS_VOLUME_UNMOUNTED_BIT
+
+KBF_BIG_KEYS_MASK = 0x00000002
+KBF_VARIABLE_INDEX_KEYS_MASK = 0x00000004
+KHFSCASE_FOLDING = 0xCF
+
+KHFSPLUS_EXTENT_KEY_MAX = 10
+KHFSPLUS_CATALOG_KEY_MAX = 516
+KHFSPLUS_CATALOG_KEY_MIN = 6
+
+FS_ROOT_PARENT_ID = 1
+FS_ROOT_FOLDER_ID = 2
+FS_EXTENTS_FILE_ID = 3
+FS_CATALOG_FILE_ID = 4
+FS_ALLOCATION_FILE_ID = 6
+FS_FIRST_USER_CATALOG_ID = 16
+FS_DEV_FOLDER_ID = FS_FIRST_USER_CATALOG_ID
+
+# Fixed layout of this tiny image.
+EXTENTS_START = 1
+EXTENTS_BLOCKS = 2
+CATALOG_START = 3
+CATALOG_BLOCKS = 2
+ALLOCATION_START = 5
+ALLOCATION_BLOCKS = 1
+
+
+def hfs_time(dt):
+    return int(dt.timestamp()) + HFS_EPOCH_OFFSET
+
+
+def be16(buf, off, value):
+    struct.pack_into(">H", buf, off, value)
+
+
+def be32(buf, off, value):
+    struct.pack_into(">I", buf, off, value)
+
+
+def be64(buf, off, value):
+    struct.pack_into(">Q", buf, off, value)
+
+
+def pack_node_descriptor(buf, kind, height, num_records):
+    struct.pack_into(">IIbBHH", buf, 0, 0, 0, kind, height, num_records, 0)
+
+
+def write_offset_table(buf, record_offsets, free_offset):
+    """Write the reversing record-offset table at the end of a B-tree node."""
+    node_size = len(buf)
+    n = len(record_offsets)
+    table_start = node_size - (n + 1) * 2
+    be16(buf, table_start, free_offset)
+    for i, off in enumerate(reversed(record_offsets)):
+        be16(buf, table_start + 2 * (i + 1), off)
+
+
+def build_leaf_node(node_size, records):
+    buf = bytearray(node_size)
+    pack_node_descriptor(buf, KBT_LEAF_NODE, 1, len(records))
+    off = 14
+    offsets = []
+    for record in records:
+        if off & 1:
+            off += 1
+        if off + len(record) > node_size - (len(records) + 1) * 2:
+            raise ValueError("B-tree leaf records do not fit")
+        offsets.append(off)
+        buf[off:off + len(record)] = record
+        off += len(record)
+    if off & 1:
+        off += 1
+    if off >= node_size:
+        raise ValueError("B-tree leaf free offset out of range")
+    write_offset_table(buf, offsets, off)
+    return bytes(buf)
+
+
+def build_header_node(node_size, tree_depth, root_node, leaf_records,
+                      first_leaf, last_leaf, max_key_length, total_nodes,
+                      free_nodes, btree_type, key_compare_type, attributes):
+    buf = bytearray(node_size)
+    pack_node_descriptor(buf, KBT_HEADER_NODE, 0, 3)
+    # BTHeaderRec, at offset sizeof(BTNodeDescriptor) == 14.
+    struct.pack_into(
+        ">HIIIIHHIIHIBBI16I", buf, 14,
+        tree_depth,
+        root_node,
+        leaf_records,
+        first_leaf,
+        last_leaf,
+        node_size,
+        max_key_length,
+        total_nodes,
+        free_nodes,
+        0,                  # reserved1
+        0,                  # clumpSize (reserved for system files)
+        btree_type,
+        key_compare_type,
+        attributes,
+        *([0] * 16),        # reserved3
+    )
+    # Record 1 is the 128-byte user-data record at 120 (zero).
+    # Record 2 is the map record at 248; eight bytes is plenty for two nodes.
+    map_offset = 248
+    free_offset = 256
+    offsets = [14, 120, map_offset]
+    write_offset_table(buf, offsets, free_offset)
+    return bytes(buf)
+
+
+def utf16_name(name):
+    data = name.encode("utf-16-be")
+    if len(data) // 2 > 255:
+        raise ValueError("name is too long")
+    return data, len(data) // 2
+
+
+def catalog_key(parent_id, name):
+    name_data, name_units = utf16_name(name)
+    key_length = 4 + 2 + len(name_data)
+    if key_length < KHFSPLUS_CATALOG_KEY_MIN or key_length > KHFSPLUS_CATALOG_KEY_MAX:
+        raise ValueError("catalog key length out of range")
+    return struct.pack(">HIH", key_length, parent_id, name_units) + name_data
+
+
+def catalog_folder_record(folder_id, date, valence=0, folder_count=0):
+    rec = bytearray(88)
+    struct.pack_into(
+        ">hHIIIIIII", rec, 0,
+        KHFSPLUS_FOLDER_RECORD,
+        0,                  # flags
+        valence,
+        folder_id,
+        date, date, date, date, date,
+    )
+    # HFSPlusBSDInfo at 32: owner, group, admin flags, owner flags, mode,
+    # special (union, zero for a directory).
+    struct.pack_into(">IIBBHI", rec, 32, 0, 0, 0, 0, 0o40755, 0)
+    struct.pack_into(">I", rec, 80, 0)          # textEncoding
+    struct.pack_into(">I", rec, 84, folder_count)
+    return bytes(rec)
+
+
+def catalog_thread_record(record_type, parent_id, name):
+    name_data, name_units = utf16_name(name)
+    return struct.pack(">hHIH", record_type, 0, parent_id, name_units) + name_data
+
+
+def build_extents_btree():
+    header = build_header_node(
+        BLOCK_SIZE,
+        tree_depth=1,
+        root_node=1,
+        leaf_records=0,
+        first_leaf=1,
+        last_leaf=1,
+        max_key_length=KHFSPLUS_EXTENT_KEY_MAX,
+        total_nodes=2,
+        free_nodes=0,
+        btree_type=0,
+        key_compare_type=0,
+        attributes=0,
+    )
+    leaf = build_leaf_node(BLOCK_SIZE, [])
+    return header + leaf
+
+
+def build_catalog_btree(volume_name, date):
+    # Catalog records are sorted by (parentID, name).  The root's thread
+    # record (parent 2, empty name) therefore sorts before the /dev folder
+    # record (parent 2, "dev").
+    root_folder = (catalog_key(FS_ROOT_PARENT_ID, volume_name) +
+                   catalog_folder_record(FS_ROOT_FOLDER_ID, date, valence=1))
+    root_thread = (catalog_key(FS_ROOT_FOLDER_ID, "") +
+                   catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
+                                         FS_ROOT_PARENT_ID, volume_name))
+    dev_folder = (catalog_key(FS_ROOT_FOLDER_ID, "dev") +
+                  catalog_folder_record(FS_DEV_FOLDER_ID, date, valence=0))
+    dev_thread = (catalog_key(FS_DEV_FOLDER_ID, "") +
+                  catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
+                                        FS_ROOT_FOLDER_ID, "dev"))
+
+    header = build_header_node(
+        BLOCK_SIZE,
+        tree_depth=1,
+        root_node=1,
+        leaf_records=4,
+        first_leaf=1,
+        last_leaf=1,
+        max_key_length=KHFSPLUS_CATALOG_KEY_MAX,
+        total_nodes=2,
+        free_nodes=0,
+        btree_type=0,
+        key_compare_type=KHFSCASE_FOLDING,
+        attributes=KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK,
+    )
+    leaf = build_leaf_node(BLOCK_SIZE,
+                           [root_folder, root_thread, dev_folder, dev_thread])
+    return header + leaf
+
+
+def write_fork(buf, offset, logical_size, clump_size, total_blocks, extents):
+    be64(buf, offset, logical_size)
+    be32(buf, offset + 8, clump_size)
+    be32(buf, offset + 12, total_blocks)
+    for i in range(8):
+        start, count = extents[i] if i < len(extents) else (0, 0)
+        be32(buf, offset + 16 + i * 8, start)
+        be32(buf, offset + 20 + i * 8, count)
+
+
+def build_volume_header(total_blocks, free_blocks, date):
+    vh = bytearray(512)
+    be16(vh, 0, KHFSPLUS_SIG_WORD)
+    be16(vh, 2, KHFSPLUS_VERSION)
+    be32(vh, 4, KHFSPLUS_VOLUME_UNMOUNTED_MASK)  # attributes
+    be32(vh, 8, 0)                               # lastMountedVersion
+    be32(vh, 12, 0)                              # journalInfoBlock
+    be32(vh, 16, date)                           # createDate
+    be32(vh, 20, date)                           # modifyDate
+    be32(vh, 24, date)                           # backupDate
+    be32(vh, 28, date)                           # checkedDate
+    be32(vh, 32, 0)                              # fileCount
+    be32(vh, 36, 2)                              # folderCount (root and /dev)
+    be32(vh, 40, BLOCK_SIZE)
+    be32(vh, 44, total_blocks)
+    be32(vh, 48, free_blocks)
+    be32(vh, 52, EXTENTS_START + EXTENTS_BLOCKS +
+         CATALOG_BLOCKS + ALLOCATION_BLOCKS)     # nextAllocation
+    be32(vh, 56, BLOCK_SIZE)                     # rsrcClumpSize
+    be32(vh, 60, BLOCK_SIZE)                     # dataClumpSize
+    be32(vh, 64, FS_FIRST_USER_CATALOG_ID + 1)   # nextCatalogID
+    be32(vh, 68, 1)                              # writeCount
+    be64(vh, 72, 0)                              # encodingsBitmap
+    # finderInfo[32] stays zero.
+    write_fork(vh, 112, BLOCK_SIZE, BLOCK_SIZE, ALLOCATION_BLOCKS,
+               [(ALLOCATION_START, ALLOCATION_BLOCKS)])
+    write_fork(vh, 192, EXTENTS_BLOCKS * BLOCK_SIZE, BLOCK_SIZE,
+               EXTENTS_BLOCKS, [(EXTENTS_START, EXTENTS_BLOCKS)])
+    write_fork(vh, 272, CATALOG_BLOCKS * BLOCK_SIZE, BLOCK_SIZE,
+               CATALOG_BLOCKS, [(CATALOG_START, CATALOG_BLOCKS)])
+    # attributesFile and startupFile stay all zero: the mount skips them.
+    return bytes(vh)
+
+
+def build_image(volume_name, size_mb):
+    if not volume_name or len(volume_name) > 27:
+        raise ValueError("volume name must be 1-27 characters")
+    size = size_mb * 1024 * 1024
+    if size < 8 * BLOCK_SIZE or size % BLOCK_SIZE:
+        raise ValueError("volume size must be at least 8 blocks and a multiple of 4 KiB")
+    total_blocks = size // BLOCK_SIZE
+
+    used = {0, EXTENTS_START, EXTENTS_START + 1,
+            CATALOG_START, CATALOG_START + 1, ALLOCATION_START,
+            total_blocks - 1}
+    free_blocks = total_blocks - len(used)
+
+    date = hfs_time(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    image = bytearray(size)
+
+    extents = build_extents_btree()
+    catalog = build_catalog_btree(volume_name, date)
+    image[EXTENTS_START * BLOCK_SIZE:EXTENTS_START * BLOCK_SIZE + len(extents)] = extents
+    image[CATALOG_START * BLOCK_SIZE:CATALOG_START * BLOCK_SIZE + len(catalog)] = catalog
+
+    bitmap = bytearray(BLOCK_SIZE)
+    for block in used:
+        bitmap[block // 8] |= 1 << (7 - (block % 8))
+    image[ALLOCATION_START * BLOCK_SIZE:
+          ALLOCATION_START * BLOCK_SIZE + BLOCK_SIZE] = bitmap
+
+    vh = build_volume_header(total_blocks, free_blocks, date)
+    image[1024:1024 + 512] = vh
+    image[size - 1024:size - 512] = vh
+    return bytes(image)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--output", "-o", required=True,
+                    help="output image path")
+    ap.add_argument("--size-mb", type=int, default=4,
+                    help="volume size in MiB (default: 4)")
+    ap.add_argument("--volume-name", default="PiZXNU",
+                    help="HFS+ volume name (default: PiZXNU)")
+    args = ap.parse_args()
+
+    image = build_image(args.volume_name, args.size_mb)
+    with open(args.output, "wb") as f:
+        f.write(image)
+
+    used = {0, EXTENTS_START, EXTENTS_START + 1,
+            CATALOG_START, CATALOG_START + 1, ALLOCATION_START,
+            (args.size_mb * 1024 * 1024 // BLOCK_SIZE) - 1}
+    print(f"Wrote {args.output}: {len(image)} bytes, HFS+ volume "
+          f"{args.volume_name!r} with /dev, {len(used)} used blocks, "
+          f"{args.size_mb * 1024 * 1024 // BLOCK_SIZE - len(used)} free")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError) as exc:
+        print(f"make-hfs-ramdisk: {exc}", file=sys.stderr)
+        sys.exit(1)

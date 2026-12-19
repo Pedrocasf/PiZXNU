@@ -9,7 +9,8 @@
  *
  * Physical layout from KERNEL_PHYS_BASE:
  *   [page 0: unused, the kernel links at virtBase + 0x1000]
- *   [kernel segments][device tree][boot_args]  <- topOfKernelData
+ *   [kernel segments][ramdisk (if an initrd)][device tree][boot_args]
+ *                                                <- topOfKernelData
  *   ...
  *   [STAGING_BASE: an image received by the loader, up to STAGING_MAX]
  */
@@ -49,20 +50,52 @@ static uint32_t cmdline_uint(const char *cmd, const char *key, uint32_t def)
 
 #define ATAG_CORE	0x54410001u
 #define ATAG_CMDLINE	0x54410009u
+#define ATAG_INITRD2	0x54420005u
 #define ATAG_NONE	0u
 
-static const char *atags_cmdline(uint32_t atags)
+struct atag_info {
+	const char *cmdline;
+	uint32_t initrd_start;
+	uint32_t initrd_size;
+};
+
+static void atags_parse(uint32_t atags, struct atag_info *info)
 {
+	memset(info, 0, sizeof(*info));
+
 	/* Only trust a pointer into low RAM that starts with ATAG_CORE. */
 	if (atags == 0 || (atags & 3) || atags >= KERNEL_PHYS_BASE)
-		return 0;
+		return;
 	const uint32_t *t = (const uint32_t *)atags;
 	if (t[1] != ATAG_CORE)
-		return 0;
-	while (t[0] != 0 && t[1] != ATAG_NONE && (uint32_t)t < KERNEL_PHYS_BASE) {
-		if (t[1] == ATAG_CMDLINE)
-			return (const char *)&t[2];
-		t += t[0];
+		return;
+	while ((uint32_t)t < KERNEL_PHYS_BASE) {
+		uint32_t size = t[0];
+		uint32_t type = t[1];
+
+		if (size == 0 || type == ATAG_NONE)
+			break;
+		if (size < 2)
+			break;
+		if (type == ATAG_CMDLINE && size >= 3)
+			info->cmdline = (const char *)&t[2];
+		else if (type == ATAG_INITRD2 && size >= 4) {
+			info->initrd_start = t[2];
+			info->initrd_size = t[3];
+		}
+		t += size;
+	}
+}
+
+/* True if "key=..." is a whitespace-separated token of the command line. */
+static int cmdline_has_key(const char *cmd, const char *key)
+{
+	size_t kl = strlen(key);
+
+	for (const char *p = cmd; p && *p; p++) {
+		if ((p == cmd || p[-1] == ' ') && strncmp_(p, key, kl) == 0 &&
+		    p[kl] == '=')
+			return 1;
 	}
 	return 0;
 }
@@ -86,14 +119,35 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 		panic("unexpected memory layout");
 	console_usb_start();
 
-	const char *cmd = atags_cmdline(atags);
+	struct atag_info ai;
+	atags_parse(atags, &ai);
+	const char *cmd = ai.cmdline;
+	uint32_t mem_end = mem_base + mem_size;
+
+	/*
+	 * The firmware/QEMU passes an initrd as ATAG_INITRD2. In this port it is
+	 * the HFS+ root image. Validate it now because the load window and the
+	 * kernel load can both overwrite memory.
+	 */
+	if (ai.initrd_size) {
+		if (ai.initrd_start < mem_base || ai.initrd_start >= mem_end ||
+		    ai.initrd_size > mem_end - ai.initrd_start)
+			panic("bad ATAG initrd %p/%u", ai.initrd_start, ai.initrd_size);
+		printf("Initrd from ATAG: %p, %u bytes\n", ai.initrd_start, ai.initrd_size);
+	}
+
 	const uint8_t *image = kernel_blob_start;
 	uint32_t image_len = (uint32_t)(kernel_blob_end - kernel_blob_start);
-	uint32_t phys_limit = mem_base + mem_size;
+	uint32_t phys_limit = mem_end;
 	const char *source = "embedded";
 	struct loaded_image li;
-	if (loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u, STAGING_BASE,
-			  STAGING_MAX, &li) == 0) {
+	int initrd_overlaps_staging = ai.initrd_size &&
+	    ai.initrd_start < STAGING_BASE + STAGING_MAX &&
+	    ai.initrd_start + ai.initrd_size > STAGING_BASE;
+	if (initrd_overlaps_staging) {
+		printf("Initrd overlaps the load window; not opening it\n");
+	} else if (loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u,
+				 STAGING_BASE, STAGING_MAX, &li) == 0) {
 		if (li.type == 1) {
 			printf("Starting the received PiBoot\n\n");
 			usbser_shutdown(200000);
@@ -109,12 +163,45 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	struct loaded_kernel k;
 	macho_load(image, image_len, ARM_KERNEL_VIRT_BASE, KERNEL_PHYS_BASE, phys_limit, &k);
 
-	uint32_t dt_phys = round_page(k.phys_end);
+	/* If the kernel load reached the ATAG initrd, it has already been lost. */
+	if (ai.initrd_size && ai.initrd_start < round_page(k.phys_end) &&
+	    ai.initrd_start + ai.initrd_size > KERNEL_PHYS_BASE)
+		panic("kernel load overlaps the ATAG initrd");
+
+	uint32_t next_phys = round_page(k.phys_end);
+	uint32_t ramdisk_phys = 0;
+	uint32_t ramdisk_size = 0;
+	if (ai.initrd_size) {
+		ramdisk_phys = next_phys;
+		ramdisk_size = round_page(ai.initrd_size);
+		if (ramdisk_phys > phys_limit ||
+		    ramdisk_size > phys_limit - ramdisk_phys)
+			panic("ramdisk does not fit below %p", phys_limit);
+		if (ramdisk_phys < ai.initrd_start + ai.initrd_size &&
+		    ai.initrd_start < ramdisk_phys + ramdisk_size)
+			panic("initrd source overlaps the ramdisk destination");
+		printf("Copying initrd %u bytes from %p to %p\n",
+		       ai.initrd_size, ai.initrd_start, ramdisk_phys);
+		memcpy((void *)ramdisk_phys, (const void *)ai.initrd_start,
+		       ai.initrd_size);
+		if (ramdisk_size > ai.initrd_size)
+			memset((void *)(ramdisk_phys + ai.initrd_size), 0,
+			       ramdisk_size - ai.initrd_size);
+		next_phys = ramdisk_phys + ramdisk_size;
+	}
+
+	uint32_t dt_phys = round_page(next_phys);
+	if (dt_phys > phys_limit ||
+	    phys_limit - dt_phys < 64 * 1024 + PIBOOT_LOG_SIZE)
+		panic("not enough room for the device tree");
 	printf("Handing over to the kernel\n");
 	uint32_t dt_len = devtree_build((void *)dt_phys, 64 * 1024 + PIBOOT_LOG_SIZE, KERNEL_PHYS_BASE,
 					mem_base + mem_size - KERNEL_PHYS_BASE, rev,
+					ramdisk_phys, ramdisk_size,
 					piboot_log, piboot_log_len);
 	uint32_t ba_phys = round_page(dt_phys + dt_len);
+	if (ba_phys > phys_limit || phys_limit - ba_phys < sizeof(boot_args))
+		panic("not enough room for boot_args");
 
 	boot_args *ba = (boot_args *)ba_phys;
 	memset(ba, 0, sizeof(*ba));
@@ -127,7 +214,15 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	ba->machineType = kBootMachineBCM2835;
 	ba->deviceTreeP = (void *)(dt_phys - KERNEL_PHYS_BASE + ARM_KERNEL_VIRT_BASE);
 	ba->deviceTreeLength = dt_len;
-	strlcpy_(ba->CommandLine, cmd ? cmd : "debug=0x8 serial=3", BOOT_LINE_LENGTH);
+	char cmdline[BOOT_LINE_LENGTH];
+	strlcpy_(cmdline, cmd ? cmd : "debug=0x8 serial=3", sizeof(cmdline));
+	if (ramdisk_size &&
+	    !cmdline_has_key(cmdline, "rd") && !cmdline_has_key(cmdline, "rootdev")) {
+		if (strlen(cmdline) + strlen(" rd=md0") >= sizeof(cmdline))
+			panic("command line too long for rd=md0");
+		strlcat_(cmdline, " rd=md0", sizeof(cmdline));
+	}
+	strlcpy_(ba->CommandLine, cmdline, BOOT_LINE_LENGTH);
 
 	printf("Device tree %p (%u bytes), boot_args %p, top of kernel data %p\n",
 	       dt_phys, dt_len, ba_phys, ba->topOfKernelData);

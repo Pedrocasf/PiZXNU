@@ -32,9 +32,9 @@
  * The assembly has already saved the full register state into the thread's
  * machine.uss for user exceptions, or into an arm_saved_state on the
  * kernel stack for kernel exceptions, and calls arm_dispatch_exception()
- * with a pointer to it. arm_exception_check_ast() runs on the way back out
- * and takes any pending AST (this is where kernel preemption happens for
- * an interrupt taken in kernel mode).
+ * with a pointer to it. arm_exception_check_ast() runs on the way back to
+ * user mode and takes any pending AST (the same job return_from_trap does on
+ * x86).
  *
  * System calls: the iOS ARM ABI (svc #0x80, number in r12) is handled by
  * bsd/dev/arm/systemcalls.c in phase 5; until then an SWI is an error.
@@ -144,10 +144,39 @@ sleh_abort(arm_saved_state_t *state, int type)
 	state->fsr = fsr;
 	state->far = far;
 	va = trunc_page(far);
-	if (!saved_state_is_user(state)) {
-		uint32_t fp = state->r[7];
+	if (saved_state_is_user(state)) {
+		thread_t cur = current_thread();
+		vm_map_t map = cur->task->map;
+		pmap_t pmap = map->pmap;
+
+		if (arm_fast_fault(pmap, va, prot, TRUE) == KERN_SUCCESS)
+			return;
+		if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
+		    0) == KERN_SUCCESS)
+			return;
+
+		arm_saved_state_t *upcb = cur->machine.upcb;
+		kprintf("USER ABORT: pc %08x far %08x fsr %08x cpsr %08x lr %08x sp %08x\n",
+		    state->pc, far, fsr, state->cpsr, state->lr, state->sp);
+		kprintf("  thread %p task %p kernel_task %p upcb %p upcb_pc %08x continuation %p\n",
+		    cur, cur->task, kernel_task, upcb,
+		    upcb ? upcb->pc : 0, cur->continuation);
+		kprintf("  state %x kstack %08x kstackptr %08x pri %x bound %p idle %p\n",
+		    cur->state, cur->kernel_stack, cur->machine.kstackptr,
+		    cur->sched_pri, cur->bound_processor,
+		    current_processor()->idle_thread);
+		panic("unhandled user %s abort at 0x%08x (fsr 0x%08x pc 0x%08x)",
+		    (type == T_ARM_DATA_ABORT) ? "data" : "prefetch",
+		    far, fsr, state->pc);
+	} else {
+		uint32_t fp;
 		int i;
 
+		if (vm_fault(kernel_map, va, prot, FALSE, THREAD_UNINT, NULL,
+		    0) == KERN_SUCCESS)
+			return;
+
+		fp = state->r[7];
 		kprintf("ABORT: pc %08x far %08x fsr %08x cpsr %08x lr %08x sp %08x\n",
 		    state->pc, far, fsr, state->cpsr, state->lr, state->sp);
 		for (i = 0; i < 12; i++) {
@@ -158,35 +187,6 @@ sleh_abort(arm_saved_state_t *state, int type)
 			    *(uint32_t *)(fp + 4));
 			fp = *(uint32_t *)fp;
 		}
-	}
-	if (saved_state_is_user(state)) {
-		thread_t cur = current_thread();
-		arm_saved_state_t *upcb = cur->machine.upcb;
-
-		kprintf("USER ABORT: pc %08x far %08x fsr %08x cpsr %08x lr %08x sp %08x\n",
-		    state->pc, far, fsr, state->cpsr, state->lr, state->sp);
-		kprintf("  thread %p task %p kernel_task %p upcb %p upcb_pc %08x continuation %p\n",
-		    cur, cur->task, kernel_task, upcb,
-		    upcb ? upcb->pc : 0, cur->continuation);
-		kprintf("  state %x kstack %08x kstackptr %08x pri %x bound %p idle %p\n",
-		    cur->state, cur->kernel_stack, cur->machine.kstackptr,
-		    cur->sched_pri, cur->bound_processor,
-		    current_processor()->idle_thread);
-		vm_map_t map = cur->task->map;
-		pmap_t pmap = map->pmap;
-
-		if (arm_fast_fault(pmap, va, prot, TRUE) == KERN_SUCCESS)
-			return;
-		if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
-		    0) == KERN_SUCCESS)
-			return;
-		panic("unhandled user %s abort at 0x%08x (fsr 0x%08x pc 0x%08x)",
-		    (type == T_ARM_DATA_ABORT) ? "data" : "prefetch",
-		    far, fsr, state->pc);
-	} else {
-		if (vm_fault(kernel_map, va, prot, FALSE, THREAD_UNINT, NULL,
-		    0) == KERN_SUCCESS)
-			return;
 		panic("unhandled kernel %s abort at 0x%08x (fsr 0x%08x pc 0x%08x)",
 		    (type == T_ARM_DATA_ABORT) ? "data" : "prefetch",
 		    far, fsr, state->pc);
@@ -260,7 +260,7 @@ arm_exception_check_ast(void)
 	ast_t *myast = ast_pending();
 
 	while (*myast != AST_NONE)
-		ast_taken(AST_ALL, FALSE);
+		ast_taken(AST_ALL, TRUE);
 }
 
 void

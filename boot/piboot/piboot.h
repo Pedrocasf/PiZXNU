@@ -40,6 +40,7 @@ void *memset(void *dst, int c, size_t n);
 size_t strlen(const char *s);
 int strcmp(const char *a, const char *b);
 char *strlcpy_(char *dst, const char *src, size_t n);
+char *strlcat_(char *dst, const char *src, size_t n);
 void printf(const char *fmt, ...);
 void panic(const char *fmt, ...) __attribute__((noreturn));
 
@@ -91,7 +92,8 @@ int macho_load(const void *image, size_t size, uint32_t virt_base, uint32_t phys
 
 /* devtree.c */
 uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t mem_size,
-		       uint32_t board_rev, const char *log, uint32_t log_len);
+		       uint32_t board_rev, uint32_t ramdisk_phys,
+		       uint32_t ramdisk_size, const char *log, uint32_t log_len);
 
 /* start.S */
 void piboot_jump(uint32_t entry, uint32_t boot_args_phys) __attribute__((noreturn));

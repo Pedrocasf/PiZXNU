@@ -1,13 +1,38 @@
 # Testing on a real Raspberry Pi Zero / Zero W
 
-This boots the current bring-up kernel (phase 1): PiBoot loads the Mach-O
-kernel, the kernel turns the MMU on, prints what it was handed, and then
-blinks the green ACT LED forever while serving its consoles. No Mach, BSD or
-iOS code runs yet.
+This file describes booting on a real Pi Zero. The default `make sdcard`
+target builds the phase-1 bring-up kernel described below: PiBoot loads the
+Mach-O kernel, the kernel turns the MMU on, prints what it was handed, and
+then blinks the green ACT LED forever while serving its consoles. To boot the
+full XNU kernel with the HFS+ ramdisk, use `make sdcard-full` and see the
+section below.
 
-**Status:** verified on a real Pi Zero on 2026-12-18: the LED heartbeat and
-the USB console, which enumerated and showed the boot output. The GPIO serial
-port hasn't been tried on hardware.
+**Status:** verified on a real Pi Zero on 2026-12-18: the phase-1 LED
+heartbeat and USB console, which enumerated and showed the boot output. The
+GPIO serial port hasn't been tried on hardware. The full-kernel/ramdisk path
+has so far been verified only in QEMU.
+
+## Full kernel and HFS+ ramdisk
+
+`make sdcard-full` builds `build/sdcard-full/` with the firmware files,
+`cmdline.txt`, a `config.txt` that has
+`initramfs ramdisk.img followkernel` appended, the full PiBoot image as
+`kernel.img`, and the generated `ramdisk.img`. Copying that directory to the
+FAT32 boot partition boots the same kernel that `make test-full` verifies in
+QEMU.
+
+PiBoot receives the initrd through ATAG_INITRD2, copies it after the kernel,
+passes `/chosen/memory-map` `RAMDisk` to XNU, and appends `rd=md0` to the
+command line. The kernel creates `md0`, mounts the HFS+ volume read-only,
+mounts devfs on `/dev`, starts the init process, and then stops with:
+
+```
+Process 1 exec of /sbin/launchd failed, errno 2
+```
+
+The generated ramdisk is a minimal HFS+ volume containing only the root
+folder and `/dev`; it has no userland yet. The full kernel does not blink the
+ACT LED, so use the serial or USB console to follow it.
 
 ## What you need
 

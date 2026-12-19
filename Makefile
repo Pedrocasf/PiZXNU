@@ -5,9 +5,13 @@
 #   make test    boot it headless and check the serial log (boot/qemu-smoke.sh),
 #                then send kernels into PiBoot's load window (boot/qemu-piload.sh)
 #   make sdcard  build/sdcard/: everything for the FAT boot partition of a real Pi Zero
-#   make full    build the real XNU mach_kernel (tools/xnu-make) and a PiBoot image
-#                with it embedded -> build/kernel.full.img
-#   make test-full  boot that full kernel on QEMU and check it reaches Mach threads
+#                (PiBoot with the early kernel)
+#   make full    build the real XNU mach_kernel (tools/xnu-make), a PiBoot image
+#                with it embedded -> build/kernel.full.img, and the HFS+ ramdisk
+#   make test-full  boot that full kernel on QEMU with the ramdisk and check it
+#                reaches BSD init
+#   make sdcard-full  build/sdcard-full/: the full kernel, ramdisk, and firmware
+#                for the FAT boot partition, with initramfs in config.txt
 #
 # The early kernel is built straight from its xnu sources here; `make full` uses
 # the full XNU build in xnu/.
@@ -50,6 +54,7 @@ QEMU     := $(TOOLS)/qemu-system-arm
 XNU_FULL_KERNEL := $(BUILD)/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel
 FULL_PIBOOT_ELF := $(BUILD)/piboot_full.elf
 FULL_KERNEL_IMG := $(BUILD)/kernel.full.img
+RAMDISK_IMG := $(BUILD)/ramdisk.img
 
 # Raspberry Pi GPU firmware for the SD card. Broadcom's licence allows
 # redistribution with LICENCE.broadcom, which goes on the card too.
@@ -58,7 +63,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard full test-full clean
+.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -107,7 +112,13 @@ test: $(BUILD)/kernel.img
 # changes reach mach_kernel; then rebuild the PiBoot image that embeds it.
 full:
 	tools/xnu-make
-	$(MAKE) $(FULL_KERNEL_IMG)
+	$(MAKE) $(FULL_KERNEL_IMG) $(RAMDISK_IMG)
+
+ramdisk: $(RAMDISK_IMG)
+
+$(RAMDISK_IMG): tools/make-hfs-ramdisk.py
+	@mkdir -p $(dir $@)
+	python3 tools/make-hfs-ramdisk.py --output $@
 
 $(BUILD)/piboot/kernel_blob_full.o: boot/piboot/kernel_blob.S $(XNU_FULL_KERNEL)
 	@mkdir -p $(dir $@)
@@ -119,7 +130,7 @@ $(FULL_PIBOOT_ELF): $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o boot/piboo
 $(FULL_KERNEL_IMG): $(FULL_PIBOOT_ELF)
 	llvm-objcopy -O binary $< $@
 
-test-full: full
+test-full: full $(RAMDISK_IMG)
 	boot/qemu-full.sh
 
 $(FW_CACHE)/%:
@@ -131,6 +142,16 @@ sdcard: $(BUILD)/kernel.img $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.tx
 	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
 	   $(BUILD)/kernel.img $(BUILD)/sdcard/
 	@echo "SD card boot files in $(BUILD)/sdcard; see docs/REAL_HARDWARE.md"
+
+sdcard-full: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	rm -rf $(BUILD)/sdcard-full && mkdir -p $(BUILD)/sdcard-full
+	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
+	   $(BUILD)/sdcard-full/
+	cp $(FULL_KERNEL_IMG) $(BUILD)/sdcard-full/kernel.img
+	cp $(RAMDISK_IMG) $(BUILD)/sdcard-full/ramdisk.img
+	printf '\n# HFS+ root filesystem supplied through ATAG_INITRD2.\ninitramfs ramdisk.img followkernel\n' \
+	   >> $(BUILD)/sdcard-full/config.txt
+	@echo "Full-kernel SD card boot files in $(BUILD)/sdcard-full; see docs/REAL_HARDWARE.md"
 
 clean:
 	rm -rf $(BUILD)

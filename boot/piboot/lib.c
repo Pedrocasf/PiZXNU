@@ -82,6 +82,20 @@ char *strlcpy_(char *dst, const char *src, size_t n)
 	return dst;
 }
 
+char *strlcat_(char *dst, const char *src, size_t n)
+{
+	size_t dstlen = strlen(dst);
+	size_t srclen = strlen(src);
+
+	if (dstlen < n) {
+		size_t room = n - dstlen - 1;
+		size_t copy = srclen < room ? srclen : room;
+		memcpy(dst + dstlen, src, copy);
+		dst[dstlen + copy] = 0;
+	}
+	return dst;
+}
+
 static void puts_(const char *s)
 {
 	while (*s)
