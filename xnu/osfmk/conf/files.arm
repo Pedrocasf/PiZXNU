@@ -1,0 +1,15 @@
+# PiZXNU: 32-bit ARM (BCM2835). Machine-dependent osfmk code lives in osfmk/arm (phase 3 adds pmap, locks, trap handling, context switch...).
+
+OPTIONS/show_space		optional show_space
+OPTIONS/gdb				optional gdb
+OPTIONS/iplmeas			optional iplmeas
+OPTIONS/fb				optional fb
+OPTIONS/debug			optional debug
+OPTIONS/gprof		optional gprof
+OPTIONS/db_machine_commands	optional db_machine_commands
+OPTIONS/dynamic_num_nodes	optional dynamic_num_nodes
+OPTIONS/vtoc_compat	optional vtoc_compat
+OPTIONS/fddi		optional fddi
+
+osfmk/arm/start.s		standard
+osfmk/arm/arm_init.c		standard

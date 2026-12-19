@@ -101,6 +101,72 @@ when phase 5 starts.
    `files.arm` and `Makefile.arm` files and the `mach/arm` headers. Then get
    each component compiling one by one, stubbing out the machine-dependent
    functions.
+
+   **Status (2026-12-18): configuration and header export work.**
+   `tools/xnu-make exporthdrs` finishes cleanly, and in `tools/xnu-make -k`
+   `doconf`/`config` generate a Makefile for all seven components. Then the
+   machine-independent sources compile until they reach an `osfmk/arm`
+   header phase 3 hasn't written yet. What made that possible:
+   - `makedefs/MakeInc.def`:
+     - `DEFAULT_ARM_MACHINE_CONFIG = BCM2835`.
+     - `ARCH_FLAGS_ARM_BCM2835 = -arch armv6`, `MACHINE_FLAGS_BCM2835 = -DBCM2835`.
+     - ARMv6 builds as ARM, not Thumb (`-mno-thumb`).
+     - C++ builds as `-std=gnu++98`.
+     - `MAKEJOBS` uses `nproc` where there is no `/usr/sbin/sysctl`.
+     - A short list of diagnostics that newer clang added stays warnings
+       (`-Wno-error=…`), not errors.
+     - The object dir `DEVELOPMENT_ARM` next to `DEVELOPMENT_ARM_BCM2835`
+       is upstream behaviour: the machine-independent header stage leaves
+       out the machine config.
+   - `{osfmk,bsd,iokit,libkern,libsa,pexpert,security}/conf/{MASTER,files,Makefile}.arm`:
+     - The i386 configurations, with `intel` → `arm`.
+     - DTrace and the x86-only options are dropped.
+     - No `-Werror` in the `.arm` fragments during bring-up.
+   - `doconf.csh` (all seven copies):
+     - Runs through `env -S csh -f`.
+     - Takes `config` from `PATH`.
+     - `tools/host-bin/vers_string` stands in for Apple's tool.
+   - `config/*.arm.exports`: the i386 symbol lists with the x86-only
+     symbols filtered out.
+   - `__arm__` branches in every `<machine/…>` dispatch header and in
+     `sys/cdefs.h`, `sys/fasttrap_impl.h` and `profiling/machine`.
+   - 4903-only includes taken out of the copied ARM headers.
+     `bsd/arm/types.h` is now the 1504 i386 file, since 1504's
+     machine-independent code expects a 64-bit `user_addr_t`.
+   - New small `osfmk/arm` headers: `arch.h`, `setjmp.h`, `machlimits.h`,
+     `machparam.h`, `vm_tuning.h`, `xpr.h`. Also `libsa/arm/types.h` and
+     `profiling/arm/profile-md.h`.
+
+   Where each component first stops (`JOBS=1 tools/xnu-make -k`):
+
+   | component | objects built | first error |
+   |---|---|---|
+   | osfmk | 17 / 143 | `machine/simple_lock.h`: no `arm/simple_lock.h` |
+   | bsd | 29 / 270 | `machine/locks.h`: no `arm/locks.h` |
+   | iokit | 3 / 53 | `machine/locks.h`: no `arm/locks.h` |
+   | libkern | 19 / 43 (+ kmod libs) | `machine/locks.h`: no `arm/locks.h` |
+   | libsa | 0 / 1 | `machine/locks.h`: no `arm/locks.h` |
+   | pexpert | 3 / 6 (all of `pexpert/arm`) | `machine/io_map_entries.h`: no `arm/io_map_entries.h` |
+   | security | 0 / 19 | `machine/locks.h`: no `arm/locks.h` |
+
+   Missing headers, by number of failed includes: `locks.h` 332,
+   `simple_lock.h` 109, `machine_routines.h` 8, `cpu_number.h` 5, `task.h` 3,
+   `io_map_entries.h` 3, `cpu_data.h`, `thread.h`, `cpu_capabilities.h` 1
+   each. Writing `locks.h` and `simple_lock.h` will unblock most files and
+   show the next layer.
+
+   `osfmk/arm/start.s` also waits on phase 3. Every `.s` depends on
+   `assym.s`, and `assym.s` is generated from `osfmk/arm/genassym.c`, which
+   doesn't exist yet. `osfmk/arm/arm_init.c` and the `pexpert/arm` files do
+   build under XNU's own build.
+
+   Still to come:
+   - The other dispatch headers whose `arm/` target doesn't exist yet:
+     `ast.h`, `ast_types.h`, `commpage.h`, `cpu_affinity.h`, `db_machdep.h`,
+     `machine_cpu.h`, `machine_rpc.h`, `pmap.h`, `sched_param.h`, `timer.h`,
+     `trap.h`, `chud`, `dis_tables.h`. All of them are phase 3 or 4.
+   - `libsyscall` and the user-only headers (`mach/vm_page_size.h`,
+     `System/arm/cpu_capabilities.h`) wait for phase 5.
 3. **osfmk/arm core.** Exception vectors, the `arm_saved_state` frame,
    context switch, `pmap` for the ARMv6 MMU, locks (`ldrex`/`strex`), the
    BCM2835 interrupt controller and system timer for `rtclock`, `cpu_data`,

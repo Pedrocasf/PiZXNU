@@ -71,7 +71,7 @@
 
 #include <arm/_types.h>
 #include <stdint.h>
-#include <Availability.h>
+/* PiZXNU: 1504 has no <Availability.h>; nothing here needs it. */
 
 /*
  * natural_t and integer_t are Mach's legacy types for machine-

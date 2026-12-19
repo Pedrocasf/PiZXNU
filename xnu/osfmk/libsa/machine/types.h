@@ -32,6 +32,8 @@
 #include "libsa/ppc/types.h"
 #elif defined (__i386__) || defined (__x86_64__)
 #include "libsa/i386/types.h"
+#elif defined (__arm__)
+#include "libsa/arm/types.h"
 #else
 #error architecture not supported
 #endif

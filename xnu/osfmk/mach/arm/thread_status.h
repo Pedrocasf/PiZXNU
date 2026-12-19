@@ -33,7 +33,7 @@
 #ifndef _ARM_THREAD_STATUS_H_
 #define _ARM_THREAD_STATUS_H_
 
-#include <mach/machine/_structs.h>
+#include <mach/arm/_structs.h>	/* PiZXNU: 1504 has no mach/machine/_structs.h */
 #include <mach/message.h>
 #include <mach/arm/thread_state.h>
 
@@ -241,7 +241,7 @@ const_thread_state64(const arm_unified_thread_state_t *its)
 }
 
 #if defined(__arm__)
-#include <arm/proc_reg.h>
+/* PiZXNU: nothing below needs <arm/proc_reg.h> (osfmk/arm, phase 3). */
 
 #define ARM_SAVED_STATE			THREAD_STATE_NONE + 1
 

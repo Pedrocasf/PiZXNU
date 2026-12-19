@@ -1,0 +1,8 @@
+######################################################################
+#BEGIN	Machine dependent Makefile fragment for arm
+######################################################################
+# PiZXNU: no -Werror during bring-up; warnings are reviewed, not fatal.
+
+######################################################################
+#END	Machine dependent Makefile fragment for arm
+######################################################################

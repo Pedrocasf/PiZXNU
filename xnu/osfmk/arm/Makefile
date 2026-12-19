@@ -10,6 +10,7 @@ include $(MakeInc_def)
 # Grows as osfmk/arm gains the machine-dependent headers MI code includes
 # through <machine/...> (cpu_data.h, pmap.h, locks.h, ...).
 EXPORT_ONLY_FILES = \
+		    arch.h \
 		    asm.h \
 		    early_io.h
 
@@ -19,7 +20,7 @@ INSTALL_MD_LIST =
 
 INSTALL_MD_LCL_LIST =
 
-INSTALL_KF_MD_LIST = asm.h
+INSTALL_KF_MD_LIST = arch.h asm.h
 
 INSTALL_KF_MD_LCL_LIST = $(filter-out cpu_data.h, $(EXPORT_ONLY_FILES))
 

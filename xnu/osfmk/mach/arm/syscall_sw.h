@@ -35,7 +35,11 @@
 #if defined(__arm__)
 
 #include <mach/machine/vm_param.h>
-#include <architecture/arm/asm_help.h>
+/* PiZXNU: Apple took SWI_SYSCALL from <architecture/arm/asm_help.h>, which
+ * isn't public. iOS traps with svc #0x80, r12 = syscall number. */
+#ifndef SWI_SYSCALL
+#define SWI_SYSCALL	0x80
+#endif
 
 /* 0 to 4 args are already loaded in r0-r3 */
 #define _kernel_trap_0to4(trap_name, trap_number) \

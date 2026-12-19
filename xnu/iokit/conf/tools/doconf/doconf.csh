@@ -1,4 +1,4 @@
-#!/bin/csh -f
+#!/usr/bin/env -S csh -f
 set path = ($path .)
 ######################################################################
 # HISTORY
@@ -74,6 +74,14 @@ set CONFIG_DIR=/usr/local/bin
 else
 set CONFIG_DIR=/usr/bin
 endif
+# PiZXNU: prefer a config(8) found on PATH (tools/prefix/bin when built
+# through tools/xnu-make).
+foreach d ($path)
+	if (-x "$d/config" && ! -d "$d/config") then
+		set CONFIG_DIR="$d"
+		break
+	endif
+end
 
 unset domake
 unset doconfig

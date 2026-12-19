@@ -207,6 +207,10 @@ extern int fasttrap_return_probe(ppc_saved_state_t* regs);
 #elif defined (__i386__) || defined(__x86_64__)
 extern int fasttrap_pid_probe(x86_saved_state_t *regs);
 extern int fasttrap_return_probe(x86_saved_state_t* regs);
+#elif defined (__arm__)
+/* arm_saved_state_t comes with osfmk/arm/thread.h (phase 3). */
+extern int fasttrap_pid_probe(arm_saved_state_t *regs);
+extern int fasttrap_return_probe(arm_saved_state_t* regs);
 #else
 #error architecture not supported
 #endif
