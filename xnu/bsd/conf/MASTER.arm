@@ -44,3 +44,7 @@ options		CONFIG_APP_PROFILE=0
 options		CONFIG_CODE_DECRYPTION
 
 pseudo-device	vol						# <vol>
+
+# PiZXNU: BCM2835 SDHCI storage.  The IOKit driver starts before devfs exists;
+# this late init hook creates /dev/sd0 once VFS is ready.
+pseudo-device	bcm2835sdhci	1 init bcm2835_sdhci_devfs_init

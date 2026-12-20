@@ -554,12 +554,53 @@ when phase 5 starts.
      crt/string 51, timer/irq 17, piload). The platform expert still needs
      real CPU, interrupt-controller and timer provider classes, and phase 5's
      syscalls and commpage are still outstanding.
+
+   **Status (2026-12-19, SDHCI storage): the microSD card is a BSD disk.**
+   - `BCM2835PlatformExpert::configure()` now publishes every child of
+     `/arm-io` as an `IOPlatformDevice`. The nubs are attached to the platform
+     expert in the service plane (their DT-plane parent is still the original
+     device-tree node), because `IOPlatformDevice::compareName()` and
+     `getResources()` assume an `IOPlatformExpert` provider. The device tree's
+     `arm-io` node now has `#address-cells`/`#size-cells` and a three-cell
+     `ranges` property, so `IODTResolveAddressing()` resolves the peripheral
+     `reg` values.
+   - The new `iokit/Drivers/storage/drvBCM2835SDHCI` driver matches the
+     `sdhci` node (`bcm2835,emmc`). It powers the EMMC block and reads its
+     clock rate through the VideoCore property mailbox, resets the Arasan
+     SDHCI controller, and identifies the card with CMD0/CMD8/ACMD41/CMD2/
+     CMD3/CMD9/CMD7/CMD16. It parses CSD v1.0 (SDSC) and v2.0 (SDHC/SDXC)
+     capacities and does PIO transfers with CMD17/18/24/25; multi-block
+     transfers use auto CMD12. Register accesses are aligned 32-bit words with
+     the BCM2835 two-SD-clock write delay.
+   - The card is exposed as BSD `sd0` through a `bdevsw` entry with
+     `DKIOCGET/SETBLOCKSIZE`, block-count, physical-block-size, writability
+     and transfer-limit ioctls. A minimal `IOMedia` service carries `BSD
+     Name`/`BSD Major`/`BSD Minor`, `Content = Apple_HFS` when the raw
+     HFS/HFS+/HFSX signature is at offset 1024, and size/block-size
+     properties, so `IOFindBSDRoot()` can find it. `/dev/sd0` is made by the
+     `bcm2835_sdhci_devfs_init` pseudo-device hook after VFS init, because
+     the IOKit driver starts before devfs is ready.
+   - `make test-sd` boots the full kernel with the HFS+ image attached as a
+     raw SD card, no initrd, and `rd=sd0`. It checks the driver's card
+     summary, `/dev/sd0`, the IOMedia boot-device path, `BSD root: sd0` and
+     the expected launchd failure. SDSC (4 MiB) and a sparse 4 GiB SDHC image
+     both identify, mount and pass a temporary read/write-readback test.
+   - Limitations: whole-disk only (no MBR/GPT partition scheme), 1-bit bus,
+     PIO rather than DMA, no card-detect interrupt or removal handling, and
+     the read-only root mount does not exercise writes. The BCM2835's
+     separate SDHOST controller is still unused; the card's FAT boot
+     partition and a future HFS+ root partition will need partition support.
+   - `tools/xnu-make` passes `-sect` to `kextsymboltool` because the ARM port
+     does not yet define the complete export surface and loads no kexts. This
+     lets a changed `MASTER.arm` regenerate the kernel symbol sets instead of
+     failing the build on known-missing x86-only exports.
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.
-6. **Drivers.** SD (SDHOST/EMMC), USB (DWC OTG), framebuffer through the
-   mailbox, input. iOS's own drivers (IOMobileFramebuffer, multitouch, and so
-   on) need compatible replacements; that is beyond the kernel.
+6. **Drivers.** SDHCI storage is now implemented as a whole-disk PIO driver;
+   SDHOST, USB (DWC OTG), framebuffer through the mailbox, and input remain.
+   iOS's own drivers (IOMobileFramebuffer, multitouch, and so on) need
+   compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so
    that drivers don't need a separate loader.
 

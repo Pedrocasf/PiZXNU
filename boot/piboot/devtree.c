@@ -183,7 +183,20 @@ uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t m
 	struct node *armio = node_new(root, "arm-io");
 	prop_str(armio, "compatible", "arm-io,bcm2835");
 	prop_str(armio, "device_type", "soc");
-	prop_u32x2(armio, "ranges", BCM2835_PERIPH_BASE, BCM2835_PERIPH_SIZE);
+	/*
+	 * The arm-io children have one address cell and one size cell, and
+	 * their reg addresses are offsets from the peripheral base.  The
+	 * ranges property maps that child address space onto the parent's
+	 * physical address space: child 0 -> 0x20000000, 16 MiB.
+	 */
+	prop_u32(armio, "#address-cells", 1);
+	prop_u32(armio, "#size-cells", 1);
+	{
+		static const uint32_t armio_ranges[3] = {
+			0, BCM2835_PERIPH_BASE, BCM2835_PERIPH_SIZE
+		};
+		prop_bytes(armio, "ranges", armio_ranges, sizeof(armio_ranges));
+	}
 
 	/* Interrupt numbers: 0-63 are the GPU's IRQs, 64 + n is ARM basic IRQ n. */
 	struct node *ic = io_device(armio, "interrupt-controller", "bcm2835,armctrl-ic",

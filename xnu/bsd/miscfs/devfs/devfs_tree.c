@@ -1695,3 +1695,14 @@ fail:
 
 	return ((new_dev != NULL) ? 0 : -1);
 }
+
+/*
+ * PiZXNU: IOKit drivers are matched before bsd_init() reaches vfsinit(), so
+ * they cannot create their /dev nodes yet.  This lets such a driver defer
+ * devfs_make_node() until after devfs_init() has run.
+ */
+int
+devfs_is_ready(void)
+{
+	return devfs_ready;
+}

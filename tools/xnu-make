@@ -15,13 +15,20 @@ export SRCROOT="$root/xnu" OBJROOT="$root/build/xnu/obj" \
 export MIGCC="$p/$t-clang"
 mkdir -p "$OBJROOT" "$DSTROOT" "$SYMROOT"
 
+# The ARM port does not yet export the complete x86 symbol surface and it does
+# not load kexts.  Without -sect, kextsymboltool fails the build whenever the
+# kernel symbol-set targets are regenerated (for example after changing
+# MASTER.arm).  The resulting symbol sets are still written; they just include
+# exports the current incomplete kernel does not actually define.
+symbolset_tool="$p/kextsymboltool -sect"
+
 exec make -C "$root/xnu" \
   TARGET_CONFIGS="${TARGET_CONFIGS:-development arm bcm2835}" \
   MAKEJOBS="-j${JOBS:-$(nproc)}" \
   XCRUN= SDKROOT=/ \
   CC="$p/$t-clang" CXX="$p/$t-clang++" HOST_CC=cc \
   MIG="$p/mig" MIGCC="$MIGCC" RELPATH="$root/tools/host-bin/relpath" \
-  SEG_HACK="$p/setsegname" KEXT_CREATE_SYMBOL_SET="$p/kextsymboltool" \
+  SEG_HACK="$p/setsegname" KEXT_CREATE_SYMBOL_SET="$symbolset_tool" \
   STRIP="$p/$t-strip" LIPO="$p/$t-lipo" LIBTOOL="$p/$t-libtool" NM="$p/$t-nm" \
   UNIFDEF="$p/unifdef" DECOMMENT="$root/tools/host-bin/decomment" \
   TAR=tar MD=true DSYMUTIL=true CTFCONVERT=true CTFMERGE=true CTFSCRUB=true \
