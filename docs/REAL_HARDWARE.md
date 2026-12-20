@@ -42,15 +42,21 @@ and `/dev/sd0`. The driver is in the full kernel image, so it is active
 whenever that kernel runs; the storage path has so far been verified in QEMU,
 not on the real board.
 
-The driver currently understands a raw whole-card filesystem. It does not
-parse an MBR/GPT partition table. That matters on a real Pi because the
-firmware needs a FAT boot partition, so the card cannot also be a raw HFS+
-volume the way the QEMU test image is. `make sdcard-full` therefore still
-uses the HFS+ ramdisk for `/`; a future partition-scheme layer will let the
-kernel find and mount an HFS+ partition on the same card.
+The driver parses the four primary MBR entries and exposes valid partitions
+as `sd0s1`–`sd0s4`. It checks offset 1024 of each partition for HFS/HFS+;
+a partition with the HFS+ signature gets `Content = Apple_HFS` and the
+default root selection can find it. This is the useful layout on a real Pi:
+an MBR card with a FAT boot partition (for the firmware) and an HFS+ root
+partition (type `0xAF`). The boot partition still needs no kernel support
+for booting; there is no FAT driver.
 
-`make test-sd` checks the raw whole-card path in QEMU with the generated
-HFS+ image attached as the SD card.
+GPT and extended/logical partitions are not supported. `make sdcard-full`
+still uses the HFS+ ramdisk for `/` because the userland side is not ready
+yet; once it is, the HFS+ partition on the card can become the root.
+
+`make test-sd` checks the raw whole-card path in QEMU, and `make test-sd-mbr`
+checks the primary-MBR partition path with a FAT partition and an HFS+
+partition.
 
 ## What you need
 

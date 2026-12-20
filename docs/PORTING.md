@@ -580,16 +580,32 @@ when phase 5 starts.
      properties, so `IOFindBSDRoot()` can find it. `/dev/sd0` is made by the
      `bcm2835_sdhci_devfs_init` pseudo-device hook after VFS init, because
      the IOKit driver starts before devfs is ready.
+   - The driver reads the four primary MBR entries from sector 0 and
+     exposes each valid partition as `sd0s1`–`sd0s4` (child `IOMedia` plus
+     BSD minor 1–4, with `Base` and `Size`). It checks offset 1024 of each
+     partition for the HFS/HFS+/HFSX signature and sets
+     `Content = Apple_HFS` on that partition; the whole-disk media has
+     `Leaf = false` when partitions exist. `IOMedia::matchPropertyTable()`
+     now implements the family-specific `Content`/`Whole`/`Leaf` matching,
+     which `IOFindBSDRoot()`'s default `Content = Apple_HFS` wait relies on.
    - `make test-sd` boots the full kernel with the HFS+ image attached as a
      raw SD card, no initrd, and `rd=sd0`. It checks the driver's card
      summary, `/dev/sd0`, the IOMedia boot-device path, `BSD root: sd0` and
-     the expected launchd failure. SDSC (4 MiB) and a sparse 4 GiB SDHC image
-     both identify, mount and pass a temporary read/write-readback test.
-   - Limitations: whole-disk only (no MBR/GPT partition scheme), 1-bit bus,
-     PIO rather than DMA, no card-detect interrupt or removal handling, and
-     the read-only root mount does not exercise writes. The BCM2835's
-     separate SDHOST controller is still unused; the card's FAT boot
-     partition and a future HFS+ root partition will need partition support.
+     the expected launchd failure. The raw whole-disk path was also tested
+     with a sparse 4 GiB SDHC image.
+   - `make test-sd-mbr` wraps the HFS+ image in an MBR disk with a FAT
+     partition and an HFS+ partition, boots with no `rd=`, and checks that
+     the driver finds `sd0s2` through `Content = Apple_HFS`, creates
+     `/dev/sd0s2`, and mounts it as the root. Both tests end at the expected
+     launchd failure, and a temporary read/write-readback self-test passed
+     for SDSC and SDHC.
+   - Limitations: primary MBR partitions only (`sd0s1`–`sd0s4`); GPT and
+     extended/logical partitions are not supported. The bus is 1-bit, I/O is
+     PIO rather than DMA, there is no card-detect interrupt or removal
+     handling, and the read-only root mount does not exercise writes. The
+     BCM2835's separate SDHOST controller is still unused. On a real Pi,
+     `make sdcard-full` still boots the HFS+ ramdisk until userland exists;
+     there is no FAT driver for the card's boot partition.
    - `tools/xnu-make` passes `-sect` to `kextsymboltool` because the ARM port
      does not yet define the complete export surface and loads no kexts. This
      lets a changed `MASTER.arm` regenerate the kernel symbol sets instead of
@@ -597,8 +613,9 @@ when phase 5 starts.
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.
-6. **Drivers.** SDHCI storage is now implemented as a whole-disk PIO driver;
-   SDHOST, USB (DWC OTG), framebuffer through the mailbox, and input remain.
+6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
+   primary MBR partition support; SDHOST, USB (DWC OTG), framebuffer through
+   the mailbox, and input remain.
    iOS's own drivers (IOMobileFramebuffer, multitouch, and so on) need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so

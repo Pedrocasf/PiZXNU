@@ -12,6 +12,8 @@
 #                reaches BSD init
 #   make test-sd    boot it with the HFS+ image as a raw SD card and check that
 #                the SDHCI driver mounts it as sd0
+#   make test-sd-mbr  boot it with an MBR disk whose second primary partition is
+#                the HFS+ image and check that it mounts as sd0s2
 #   make sdcard-full  build/sdcard-full/: the full kernel, ramdisk, and firmware
 #                for the FAT boot partition, with initramfs in config.txt
 #
@@ -65,7 +67,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-sd clean
+.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-sd test-sd-mbr clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -137,6 +139,9 @@ test-full: full $(RAMDISK_IMG)
 
 test-sd: full $(RAMDISK_IMG)
 	boot/qemu-sd.sh
+
+test-sd-mbr: full $(RAMDISK_IMG)
+	boot/qemu-sd-mbr.sh
 
 $(FW_CACHE)/%:
 	@mkdir -p $(FW_CACHE)
