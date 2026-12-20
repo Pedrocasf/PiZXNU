@@ -9,20 +9,32 @@ section below.
 
 **Status:** verified on a real Pi Zero on 2026-12-18: the phase-1 LED
 heartbeat and USB console, which enumerated and showed the boot output. The
-GPIO serial port hasn't been tried on hardware. The full-kernel/ramdisk path
-has so far been verified only in QEMU.
+GPIO serial port has since been used to capture the full-kernel boot log.
+The full-kernel/ramdisk path is still being brought up on hardware.
+
+**Full-kernel hardware run (2026-12-20):** the full kernel booted through BSD
+and the BCM2835 SDHCI driver found a 32 GB card's MBR with one FAT32
+partition, but the firmware passed no ATAGS (`PiBoot ... atags 0x00000000`)
+with the `initramfs` config line, so PiBoot never received the ramdisk and
+the kernel waited for an HFS+ root. The USB console driver initialized
+(`USB serial console: waiting for host`), but the host did not enumerate the
+device. The SD-card config now uses the legacy `ramfsfile`/`ramfsaddr`
+options to restore the ATAGS path.
 
 ## Full kernel and HFS+ ramdisk
 
 `make sdcard-full` builds `build/sdcard-full/` with the firmware files,
 `cmdline.txt`, a `config.txt` that has
-`initramfs ramdisk.img 0x10000000` appended, the full PiBoot image as
-`kernel.img`, and the generated `ramdisk.img`. The fixed address is important:
-`followkernel` puts the ramdisk immediately after `kernel.img`, which for the
-full PiBoot image is exactly where PiBoot's `.bss` and stack live; the HFS+
-volume header would be zeroed before the kernel mounts it. Copying that
-directory to the FAT32 boot partition boots the same kernel that
-`make test-full` verifies in QEMU.
+`ramfsfile=ramdisk.img` and `ramfsaddr=0x10000000` appended, the full PiBoot
+image as `kernel.img`, and the generated `ramdisk.img`. The fixed address is
+important: `followkernel` puts the ramdisk immediately after `kernel.img`,
+which for the full PiBoot image is exactly where PiBoot's `.bss` and stack
+live; the HFS+ volume header would be zeroed before the kernel mounts it.
+The legacy `ramfsfile`/`ramfsaddr` options are used because the newer
+`initramfs` line made this firmware pass no ATAGS at all on the real Pi
+(PiBoot reported `atags 0x00000000`), so the ramdisk never reached PiBoot.
+Copying that directory to the FAT32 boot partition boots the same kernel
+that `make test-full` verifies in QEMU.
 
 PiBoot receives the initrd through ATAG_INITRD2, copies it after the kernel,
 passes `/chosen/memory-map` `RAMDisk` to XNU, and appends `rd=md0` to the

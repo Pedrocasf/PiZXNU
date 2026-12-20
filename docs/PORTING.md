@@ -533,10 +533,14 @@ when phase 5 starts.
    - `tools/make-hfs-ramdisk.py` builds `build/ramdisk.img`: a minimal HFS+
      volume with a root folder and `/dev`. `make ramdisk` builds it, `make
      full` builds it with the full kernel, and `make sdcard-full` makes an SD
-     card image with the full PiBoot image, firmware and an `initramfs
-     ramdisk.img 0x10000000` line in `config.txt`. The fixed address avoids
-     the firmware's `followkernel` placement, which for the full PiBoot image
-     lands at PiBoot's `.bss`/stack and corrupts the HFS+ volume header.
+     card image with the full PiBoot image, firmware and a `config.txt` that
+     loads the ramdisk with the legacy
+     `ramfsfile=ramdisk.img`/`ramfsaddr=0x10000000` options. The fixed address
+     avoids the firmware's `followkernel` placement, which for the full PiBoot
+     image lands at PiBoot's `.bss`/stack and corrupts the HFS+ volume header.
+     The real Pi's firmware passed no ATAGS (`atags 0x00000000`) with the newer
+     `initramfs` line, so the legacy options are the ones that have a chance of
+     reaching PiBoot's ATAG parser.
    - `IOFindBSDRoot` turns the memory map's RAMDisk into md0, HFS+ mounts it
      read-only, `devfs_kernel_mount` mounts `/dev`, and `bsd_utaskbootstrap`
      creates the init process. `load_init_program` reaches

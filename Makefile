@@ -159,7 +159,7 @@ sdcard-full: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmd
 	   $(BUILD)/sdcard-full/
 	cp $(FULL_KERNEL_IMG) $(BUILD)/sdcard-full/kernel.img
 	cp $(RAMDISK_IMG) $(BUILD)/sdcard-full/ramdisk.img
-	printf '\n# HFS+ root filesystem supplied through ATAG_INITRD2.\n# Load it above PiBoot: followkernel would place it at the end of kernel.img,\n# which is where PiBoot'\''s .bss and stack live (its HFS+ header would be zeroed).\ninitramfs ramdisk.img 0x10000000\n' \
+	printf '\n# HFS+ root filesystem supplied through ATAG_INITRD2.\n# Use the legacy ramfs options: the initramfs line made this firmware pass\n# no ATAGS at all on the real Pi (PiBoot reported atags 0x00000000).\n# Load it above PiBoot: followkernel would place it at the end of kernel.img,\n# which is where PiBoot'\''s .bss and stack live (its HFS+ header would be zeroed).\nramfsfile=ramdisk.img\nramfsaddr=0x10000000\n' \
 	   >> $(BUILD)/sdcard-full/config.txt
 	@echo "Full-kernel SD card boot files in $(BUILD)/sdcard-full; see docs/REAL_HARDWARE.md"
 
