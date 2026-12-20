@@ -16,10 +16,13 @@ has so far been verified only in QEMU.
 
 `make sdcard-full` builds `build/sdcard-full/` with the firmware files,
 `cmdline.txt`, a `config.txt` that has
-`initramfs ramdisk.img followkernel` appended, the full PiBoot image as
-`kernel.img`, and the generated `ramdisk.img`. Copying that directory to the
-FAT32 boot partition boots the same kernel that `make test-full` verifies in
-QEMU.
+`initramfs ramdisk.img 0x10000000` appended, the full PiBoot image as
+`kernel.img`, and the generated `ramdisk.img`. The fixed address is important:
+`followkernel` puts the ramdisk immediately after `kernel.img`, which for the
+full PiBoot image is exactly where PiBoot's `.bss` and stack live; the HFS+
+volume header would be zeroed before the kernel mounts it. Copying that
+directory to the FAT32 boot partition boots the same kernel that
+`make test-full` verifies in QEMU.
 
 PiBoot receives the initrd through ATAG_INITRD2, copies it after the kernel,
 passes `/chosen/memory-map` `RAMDisk` to XNU, and appends `rd=md0` to the
