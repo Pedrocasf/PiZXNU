@@ -46,11 +46,47 @@ class BCM2835PlatformExpert : public IODTPlatformExpert {
 
 public:
 	virtual bool start(IOService *provider);
+	virtual bool configure(IOService *provider);
 	virtual const char *deleteList(void);
 	virtual const char *excludeList(void);
 };
 
 OSDefineMetaClassAndStructors(BCM2835PlatformExpert, IODTPlatformExpert);
+
+/*
+ * Publish every device node below a device-tree node.  IODTPlatformExpert's
+ * processTopLevel() only publishes the children of the root; BCM2835 puts all
+ * of its on-chip peripherals below /arm-io, so the SDHCI node would otherwise
+ * never become an IOKit service and could never be matched by a driver.
+ *
+ * The new platform nubs are deliberately attached to the platform expert in
+ * the service plane, not to their device-tree parent.  IOPlatformDevice's
+ * compareName() and getResources() assume their provider is the platform
+ * expert.  Their DT-plane parent is still the original device-tree node,
+ * because createNub() inherits the registry links.
+ */
+static void
+publishDescendants(IODTPlatformExpert *pe, IORegistryEntry *parent)
+{
+	OSIterator *kids = parent->getChildIterator(gIODTPlane);
+	IORegistryEntry *next;
+
+	if (!kids)
+		return;
+
+	while ((next = (IORegistryEntry *)kids->getNextObject()) != NULL) {
+		IOService *nub = pe->createNub(next);
+
+		if (!nub)
+			continue;
+
+		nub->attach(pe);
+		nub->registerService();
+		publishDescendants(pe, nub);
+	}
+
+	kids->release();
+}
 
 bool
 BCM2835PlatformExpert::start(IOService *provider)
@@ -65,6 +101,27 @@ BCM2835PlatformExpert::start(IOService *provider)
 	 * time-of-day methods fall back to the base class's 0 for now.
 	 */
 	IOService::publishResource("IORTC", NULL);
+
+	return true;
+}
+
+bool
+BCM2835PlatformExpert::configure(IOService *provider)
+{
+	IORegistryEntry *armio;
+
+	if (!super::configure(provider))
+		return false;
+
+	/*
+	 * super::configure() has replaced /arm-io with its IOPlatformDevice nub.
+	 * Publish the peripherals below it so IOKit can match the SDHCI driver.
+	 */
+	armio = provider->childFromPath("arm-io", gIODTPlane);
+	if (armio) {
+		publishDescendants(this, armio);
+		armio->release();
+	}
 
 	return true;
 }

@@ -34,6 +34,24 @@ The generated ramdisk is a minimal HFS+ volume containing only the root
 folder and `/dev`; it has no userland yet. The full kernel does not blink the
 ACT LED, so use the serial or USB console to follow it.
 
+## SDHCI disk
+
+The full kernel contains a BCM2835 EMMC/SDHCI driver. It probes the
+controller, identifies the card, and exposes the whole microSD card as `sd0`
+and `/dev/sd0`. The driver is in the full kernel image, so it is active
+whenever that kernel runs; the storage path has so far been verified in QEMU,
+not on the real board.
+
+The driver currently understands a raw whole-card filesystem. It does not
+parse an MBR/GPT partition table. That matters on a real Pi because the
+firmware needs a FAT boot partition, so the card cannot also be a raw HFS+
+volume the way the QEMU test image is. `make sdcard-full` therefore still
+uses the HFS+ ramdisk for `/`; a future partition-scheme layer will let the
+kernel find and mount an HFS+ partition on the same card.
+
+`make test-sd` checks the raw whole-card path in QEMU with the generated
+HFS+ image attached as the SD card.
+
 ## What you need
 
 - A Pi Zero, Zero W, or Zero WH (BCM2835). **Not** a Zero 2 W.

@@ -20,6 +20,7 @@ make sdcard                     # build/sdcard/: firmware + early kernel for a r
 
 make full                       # full XNU mach_kernel, PiBoot image and HFS+ ramdisk
 make test-full                  # boot the full kernel with the ramdisk on QEMU
+make test-sd                    # boot it with the HFS+ image as a raw SD card
 make sdcard-full                # full kernel + ramdisk + firmware for a real Pi Zero
 ```
 
@@ -27,6 +28,12 @@ make sdcard-full                # full kernel + ramdisk + firmware for a real Pi
 `bsd_ast`/`bsdinit_task`, and reaches `load_init_program`; with the generated
 minimal ramdisk it then stops at the expected missing `/sbin/launchd` until
 phase 5 adds userland.
+
+`make test-sd` attaches the same HFS+ image as a raw SD card (without an
+initrd) and checks that the BCM2835 SDHCI driver recognises it, creates
+`/dev/sd0`, mounts it as the root filesystem, and reaches the same launchd
+exec attempt. The driver currently exposes the whole card as one disk; it
+does not parse a partition table yet.
 
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
 console is available over the Pi Zero's "USB" port (it shows up as a serial

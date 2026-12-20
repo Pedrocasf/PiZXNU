@@ -65,6 +65,13 @@ const char * gIOKernelConfigTables =
 "     'IONameMatch'     = 'RaspberryPi,Zero';"
 "     'IOProbeScore'    = 1000:32;"
 "   }"
+"   ,"
+"   {"
+"     'IOClass'         = BCM2835SDHCI;"
+"     'IOProviderClass' = IOPlatformDevice;"
+"     'IONameMatch'     = 'sdhci';"
+"     'IOProbeScore'    = 1000:32;"
+"   }"
 ")";
 
 
