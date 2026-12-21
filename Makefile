@@ -14,8 +14,10 @@
 #                the SDHCI driver mounts it as sd0
 #   make test-sd-mbr  boot it with an MBR disk whose second primary partition is
 #                the HFS+ image and check that it mounts as sd0s2
-#   make sdcard-full  build/sdcard-full/: the full kernel, ramdisk, and firmware
-#                for the FAT boot partition, with initramfs in config.txt
+#   make test-sd-embedded  boot the SD-card PiBoot image with the HFS+ ramdisk
+#                embedded and check that it mounts as md0
+#   make sdcard-full  build/sdcard-full/: the full kernel and ramdisk embedded in
+#                kernel.img, plus the firmware for the FAT boot partition
 #
 # The early kernel is built straight from its xnu sources here; `make full` uses
 # the full XNU build in xnu/.
@@ -58,6 +60,8 @@ QEMU     := $(TOOLS)/qemu-system-arm
 XNU_FULL_KERNEL := $(BUILD)/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel
 FULL_PIBOOT_ELF := $(BUILD)/piboot_full.elf
 FULL_KERNEL_IMG := $(BUILD)/kernel.full.img
+SD_PIBOOT_ELF := $(BUILD)/piboot_sd.elf
+SD_KERNEL_IMG := $(BUILD)/kernel.sd.img
 RAMDISK_IMG := $(BUILD)/ramdisk.img
 
 # Raspberry Pi GPU firmware for the SD card. Broadcom's licence allows
@@ -67,7 +71,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-sd test-sd-mbr clean
+.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -128,10 +132,24 @@ $(BUILD)/piboot/kernel_blob_full.o: boot/piboot/kernel_blob.S $(XNU_FULL_KERNEL)
 	@mkdir -p $(dir $@)
 	$(BCC) $(BCFLAGS) -DKERNEL_FILE='"$(XNU_FULL_KERNEL)"' -c $< -o $@
 
+$(BUILD)/piboot/ramdisk_blob.o: boot/piboot/ramdisk_blob.S $(RAMDISK_IMG)
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(RAMDISK_IMG)"' -c $< -o $@
+
+$(BUILD)/piboot/main_embed.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EMBED_RAMDISK -c $< -o $@
+
 $(FULL_PIBOOT_ELF): $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
 	ld.lld -T boot/piboot/piboot.ld -o $@ $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o
 
 $(FULL_KERNEL_IMG): $(FULL_PIBOOT_ELF)
+	llvm-objcopy -O binary $< $@
+
+$(SD_PIBOOT_ELF): $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(SD_KERNEL_IMG): $(SD_PIBOOT_ELF)
 	llvm-objcopy -O binary $< $@
 
 test-full: full $(RAMDISK_IMG)
@@ -142,6 +160,10 @@ test-sd: full $(RAMDISK_IMG)
 
 test-sd-mbr: full $(RAMDISK_IMG)
 	boot/qemu-sd-mbr.sh
+
+test-sd-embedded: full
+	$(MAKE) $(SD_KERNEL_IMG)
+	boot/qemu-sd-embedded.sh
 
 $(FW_CACHE)/%:
 	@mkdir -p $(FW_CACHE)
@@ -154,14 +176,12 @@ sdcard: $(BUILD)/kernel.img $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.tx
 	@echo "SD card boot files in $(BUILD)/sdcard; see docs/REAL_HARDWARE.md"
 
 sdcard-full: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	$(MAKE) $(SD_KERNEL_IMG)
 	rm -rf $(BUILD)/sdcard-full && mkdir -p $(BUILD)/sdcard-full
 	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
 	   $(BUILD)/sdcard-full/
-	cp $(FULL_KERNEL_IMG) $(BUILD)/sdcard-full/kernel.img
-	cp $(RAMDISK_IMG) $(BUILD)/sdcard-full/ramdisk.img
-	printf '\n# HFS+ root filesystem supplied through ATAG_INITRD2.\n# Use the legacy ramfs options: the initramfs line made this firmware pass\n# no ATAGS at all on the real Pi (PiBoot reported atags 0x00000000).\n# Load it above PiBoot: followkernel would place it at the end of kernel.img,\n# which is where PiBoot'\''s .bss and stack live (its HFS+ header would be zeroed).\nramfsfile=ramdisk.img\nramfsaddr=0x10000000\n' \
-	   >> $(BUILD)/sdcard-full/config.txt
-	@echo "Full-kernel SD card boot files in $(BUILD)/sdcard-full; see docs/REAL_HARDWARE.md"
+	cp $(SD_KERNEL_IMG) $(BUILD)/sdcard-full/kernel.img
+	@echo "Full-kernel SD card boot files in $(BUILD)/sdcard-full (HFS+ ramdisk embedded in kernel.img); see docs/REAL_HARDWARE.md"
 
 clean:
 	rm -rf $(BUILD)

@@ -18,28 +18,26 @@ partition, but the firmware passed no ATAGS (`PiBoot ... atags 0x00000000`)
 with the `initramfs` config line, so PiBoot never received the ramdisk and
 the kernel waited for an HFS+ root. The USB console driver initialized
 (`USB serial console: waiting for host`), but the host did not enumerate the
-device. The SD-card config now uses the legacy `ramfsfile`/`ramfsaddr`
-options to restore the ATAGS path.
+device. The SD-card PiBoot image now embeds the HFS+ ramdisk, so PiBoot
+does not depend on the firmware passing ATAGS for it.
 
 ## Full kernel and HFS+ ramdisk
 
 `make sdcard-full` builds `build/sdcard-full/` with the firmware files,
-`cmdline.txt`, a `config.txt` that has
-`ramfsfile=ramdisk.img` and `ramfsaddr=0x10000000` appended, the full PiBoot
-image as `kernel.img`, and the generated `ramdisk.img`. The fixed address is
-important: `followkernel` puts the ramdisk immediately after `kernel.img`,
-which for the full PiBoot image is exactly where PiBoot's `.bss` and stack
-live; the HFS+ volume header would be zeroed before the kernel mounts it.
-The legacy `ramfsfile`/`ramfsaddr` options are used because the newer
-`initramfs` line made this firmware pass no ATAGS at all on the real Pi
-(PiBoot reported `atags 0x00000000`), so the ramdisk never reached PiBoot.
-Copying that directory to the FAT32 boot partition boots the same kernel
-that `make test-full` verifies in QEMU.
+`cmdline.txt`, the base `config.txt`, and a `kernel.img` that is the full
+PiBoot image with the full XNU kernel **and the HFS+ ramdisk embedded**. The
+card does not need a separate `ramdisk.img`. The image is larger (~8.8 MB)
+because the ramdisk is inside it. On the real Pi the firmware passed no ATAGS
+(`PiBoot ... atags 0x00000000`) with both the `initramfs` and the legacy
+`ramfsfile`/`ramfsaddr` config lines, so PiBoot now carries the ramdisk
+itself.
 
-PiBoot receives the initrd through ATAG_INITRD2, copies it after the kernel,
-passes `/chosen/memory-map` `RAMDisk` to XNU, and appends `rd=md0` to the
-command line. The kernel creates `md0`, mounts the HFS+ volume read-only,
-mounts devfs on `/dev`, starts the init process, and then stops with:
+PiBoot uses the embedded ramdisk when no ATAG initrd is present, copies it
+after the kernel, passes `/chosen/memory-map` `RAMDisk` to XNU, and appends
+`rd=md0` to the command line. The normal `make full` PiBoot image (used by
+the QEMU tests) still takes its initrd through ATAG_INITRD2. The kernel
+creates `md0`, mounts the HFS+ volume read-only, mounts devfs on `/dev`,
+starts the init process, and then stops with:
 
 ```
 Process 1 exec of /sbin/launchd failed, errno 2
@@ -47,7 +45,9 @@ Process 1 exec of /sbin/launchd failed, errno 2
 
 The generated ramdisk is a minimal HFS+ volume containing only the root
 folder and `/dev`; it has no userland yet. The full kernel does not blink the
-ACT LED, so use the serial or USB console to follow it.
+ACT LED, so use the serial or USB console to follow it. `make test-sd-embedded`
+boots this embedded-ramdisk SD image in QEMU with an SD card attached
+(matching the real hardware) and checks that the kernel mounts `md0`.
 
 ## SDHCI disk
 

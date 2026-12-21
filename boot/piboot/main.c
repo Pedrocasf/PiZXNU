@@ -18,6 +18,9 @@
 #include <pexpert/arm/usbserial.h>
 
 extern const uint8_t kernel_blob_start[], kernel_blob_end[];
+#ifdef PIBOOT_EMBED_RAMDISK
+extern const uint8_t ramdisk_blob_start[], ramdisk_blob_end[];
+#endif
 
 int usb_powered;
 
@@ -123,17 +126,32 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	atags_parse(atags, &ai);
 	const char *cmd = ai.cmdline;
 	uint32_t mem_end = mem_base + mem_size;
+	const char *initrd_source = "ATAG";
+
+#ifdef PIBOOT_EMBED_RAMDISK
+	/*
+	 * The real Pi firmware can pass no ATAGS at all (atags == 0), so the
+	 * SD-card PiBoot image embeds the HFS+ root image as a fallback.
+	 */
+	if (ai.initrd_size == 0) {
+		ai.initrd_start = (uint32_t)(uintptr_t)ramdisk_blob_start;
+		ai.initrd_size = (uint32_t)(ramdisk_blob_end - ramdisk_blob_start);
+		initrd_source = "embedded image";
+	}
+#endif
 
 	/*
-	 * The firmware/QEMU passes an initrd as ATAG_INITRD2. In this port it is
-	 * the HFS+ root image. Validate it now because the load window and the
-	 * kernel load can both overwrite memory.
+	 * The firmware/QEMU may pass an initrd as ATAG_INITRD2; the SD-card
+	 * image uses the embedded fallback above. Validate it now because the
+	 * load window and the kernel load can both overwrite memory.
 	 */
 	if (ai.initrd_size) {
 		if (ai.initrd_start < mem_base || ai.initrd_start >= mem_end ||
 		    ai.initrd_size > mem_end - ai.initrd_start)
-			panic("bad ATAG initrd %p/%u", ai.initrd_start, ai.initrd_size);
-		printf("Initrd from ATAG: %p, %u bytes\n", ai.initrd_start, ai.initrd_size);
+			panic("bad %s initrd %p/%u", initrd_source,
+			    ai.initrd_start, ai.initrd_size);
+		printf("Initrd from %s: %p, %u bytes\n", initrd_source,
+		    (void *)(uintptr_t)ai.initrd_start, ai.initrd_size);
 	}
 
 	const uint8_t *image = kernel_blob_start;
@@ -166,7 +184,7 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	/* If the kernel load reached the ATAG initrd, it has already been lost. */
 	if (ai.initrd_size && ai.initrd_start < round_page(k.phys_end) &&
 	    ai.initrd_start + ai.initrd_size > KERNEL_PHYS_BASE)
-		panic("kernel load overlaps the ATAG initrd");
+		panic("kernel load overlaps the initrd");
 
 	uint32_t next_phys = round_page(k.phys_end);
 	uint32_t ramdisk_phys = 0;
