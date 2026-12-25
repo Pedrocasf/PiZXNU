@@ -63,6 +63,28 @@ extern void	thread_set_cthreadself(thread_t, uint64_t, int);
 
 int	arm_systrace;		/* boot argument; see bsd/dev/arm/systemcalls.c */
 extern int	proc_selfpid(void);
+extern int	copyin(const user_addr_t, char *, vm_size_t);
+extern void	arm_trace_stack(const char *, arm_saved_state_t *);
+
+/* Logs the user's call chain: r7 points to the caller's r7 and lr. */
+void
+arm_trace_stack(const char *tag, arm_saved_state_t *state)
+{
+	uint32_t frame[2], fp = state->r[7];
+	int depth;
+
+	kprintf("%s %d.%x stack %x %x", tag, proc_selfpid(),
+	    (unsigned int)current_thread() & 0xffffff, state->pc, state->lr);
+	for (depth = 0; depth < 24 && fp != 0 && (fp & 3) == 0; depth++) {
+		if (copyin((user_addr_t)fp, (char *)frame, sizeof(frame)) != 0)
+			break;
+		kprintf(" %x", frame[1]);
+		if (frame[0] <= fp)
+			break;
+		fp = frame[0];
+	}
+	kprintf("\n");
+}
 
 /* Raises a Mach exception for the current user thread; does not return. */
 void
@@ -78,6 +100,7 @@ arm_user_exception(int exc, mach_exception_code_t code,
 		    proc_selfpid(), (unsigned int)current_thread() & 0xffffff,
 		    exc, code, subcode, state->pc, state->lr, state->sp,
 		    state->r[0], state->r[1]);
+		arm_trace_stack("SC!", state);
 	}
 
 	codes[0] = code;

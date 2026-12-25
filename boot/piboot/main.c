@@ -224,7 +224,7 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	uint32_t dt_len = devtree_build((void *)dt_phys, 64 * 1024 + PIBOOT_LOG_SIZE, KERNEL_PHYS_BASE,
 					mem_base + mem_size - KERNEL_PHYS_BASE, rev,
 					ramdisk_phys, ramdisk_size,
-					piboot_log, piboot_log_len);
+					piboot_log, piboot_log_len, cmd);
 	uint32_t ba_phys = round_page(dt_phys + dt_len);
 	if (ba_phys > phys_limit || phys_limit - ba_phys < sizeof(boot_args))
 		panic("not enough room for boot_args");

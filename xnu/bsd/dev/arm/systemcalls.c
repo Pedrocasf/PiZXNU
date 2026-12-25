@@ -71,6 +71,7 @@ extern void	throttle_lowpri_io(boolean_t);
  * names. osfmk/arm/bsd_arm.c has the rest.
  */
 extern int	arm_systrace;
+extern void	arm_trace_stack(const char *, arm_saved_state_t *);
 
 static void
 trace_enter(proc_t p, unsigned int code, const uint32_t *args, uint32_t lr)
@@ -199,8 +200,11 @@ unix_syscall(arm_saved_state_t *state)
 		thread_exception_return();
 		/*NOTREACHED*/
 	}
-	if (arm_systrace)
+	if (arm_systrace) {
 		trace_enter(p, code, (uint32_t *)ut->uu_arg, state->lr);
+		if (code == 37 || code == 328)	/* kill, __pthread_kill */
+			arm_trace_stack("SC!", state);
+	}
 	if (code != 180) {
 		uint32_t *ip = (uint32_t *)ut->uu_arg;
 

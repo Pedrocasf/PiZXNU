@@ -88,6 +88,34 @@ publishDescendants(IODTPlatformExpert *pe, IORegistryEntry *parent)
 	kids->release();
 }
 
+/*
+ * iOS's configd builds its power settings from this property. Without it, it
+ * takes a fallback that changes a read-only dictionary, and crashes. The
+ * board always has mains power and can't sleep, so all the timers are off.
+ */
+static void
+publishPowerProfile(void)
+{
+	static const char *const timers[] = {
+		"System Sleep Timer", "Display Sleep Timer", "Disk Sleep Timer",
+	};
+	IOService *root = (IOService *)IOService::getPMRootDomain();
+	OSDictionary *profile = OSDictionary::withCapacity(3);
+	OSNumber *never = OSNumber::withNumber(0ULL, 32);
+
+	if (root && profile && never) {
+		for (unsigned int i = 0; i < sizeof(timers) / sizeof(timers[0]); i++)
+			profile->setObject(timers[i], never);
+		root->setProperty("SystemPowerProfileOverrideDict", profile);
+	} else {
+		IOLog("BCM2835PlatformExpert: no power profile\n");
+	}
+	if (never)
+		never->release();
+	if (profile)
+		profile->release();
+}
+
 bool
 BCM2835PlatformExpert::start(IOService *provider)
 {
@@ -101,6 +129,8 @@ BCM2835PlatformExpert::start(IOService *provider)
 	 * time-of-day methods fall back to the base class's 0 for now.
 	 */
 	IOService::publishResource("IORTC", NULL);
+
+	publishPowerProfile();
 
 	return true;
 }

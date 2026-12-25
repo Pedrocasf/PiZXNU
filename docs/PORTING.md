@@ -682,10 +682,24 @@ when phase 5 starts.
      HFS catalog nodes on the first real write to a volume.
    - Boot argument `systrace=1` logs every system call and user exception,
      `systrace=2` also Mach traps; `tools/systrace.py` adds the names.
-   - Known gaps: `configd` crashes in its PowerManagement plug-in and is
-     restarted, SpringBoard is restarted too (cause not yet known),
-     `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
-     `sysctl` and `proc_info` requests return `ENOTSUP`.
+   - iOS chooses its settings by device, and a system image only has those of
+     the device it was made for. The boot argument `iosdev=<board>,<model>`
+     (`iosdev=N72AP,iPod2,1` for the iPod touch 2G image) makes PiBoot put
+     that name first in the device tree; without it the board is
+     `RaspberryPi,Zero`. `boot/qemu-ios.sh` passes it.
+   - configd needs `SystemPowerProfileOverrideDict` (or
+     `SystemPowerProfiles`) on `IOPMrootDomain`: without them it changes a
+     read-only dictionary and crashes. The platform expert publishes one with
+     all sleep timers off.
+   - With `systrace`, crashes and `kill()` also log the user call chain
+     ("SC! ... stack"), and "SX" lines tell how each process ended.
+     `IOS_SD_WRITE=1` keeps what iOS writes, such as its crash reports; use it
+     on a copy of the image.
+   - Known gaps: SpringBoard stops with "No window server display found" and
+     is restarted, because there is no display driver. It looks for an
+     IOMobileFramebuffer service (`AppleCLCD`) and `IOCoreSurfaceRoot`.
+     `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some `sysctl` and
+     `proc_info` requests return `ENOTSUP`.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG), framebuffer through
    the mailbox, and input remain.

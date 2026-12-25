@@ -100,7 +100,8 @@ int macho_load(const void *image, size_t size, uint32_t virt_base, uint32_t phys
 /* devtree.c */
 uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t mem_size,
 		       uint32_t board_rev, uint32_t ramdisk_phys,
-		       uint32_t ramdisk_size, const char *log, uint32_t log_len);
+		       uint32_t ramdisk_size, const char *log, uint32_t log_len,
+		       const char *cmd);
 
 /* start.S */
 void piboot_jump(uint32_t entry, uint32_t boot_args_phys) __attribute__((noreturn));
