@@ -703,6 +703,7 @@ AppleM2CLCD::setPower(bool on)
 	IOLockLock(fLock);
 	if (fOn != on) {
 		fOn = on;
+		IOLog("AppleM2CLCD: turned %s\n", on ? "on" : "off");
 		draw();
 	}
 	IOLockUnlock(fLock);

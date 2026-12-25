@@ -84,6 +84,30 @@ yet; once it is, the HFS+ partition on the card can become the root.
 checks the primary-MBR partition path with a FAT partition and an HFS+
 partition.
 
+## A card with iOS on it
+
+This needs your own decrypted iOS 4.2.1 system image (HFSX). Neither it nor
+the card image may be added to this repository; `ios-files/` is ignored by Git.
+
+```
+make sdcard-ios
+python3 tools/make-ios-sd.py --system ios-files/img/5.hfsx \
+    --boot build/sdcard-ios -o ios-files/ios-card.img
+IOS_CARD=ios-files/ios-card.img IOS_SCREEN="62 68" boot/qemu-ios.sh
+```
+
+The image has three partitions: FAT32 with the firmware and `kernel.img`, the
+iOS system, and its data. Write it to the whole card (1 GB or more) with a
+tool such as Raspberry Pi Imager ("Use custom"). **This erases the card.**
+
+The firmware reads the first partition, but iOS wants its volumes at `disk0s1`
+and `disk0s2`. With the boot argument `hfsfirst=1` the SD driver numbers the
+HFS partitions first. This and the other arguments are inside `kernel.img`
+(`IOS_ARGS` in the Makefile), because the firmware passes none.
+
+iOS turns the screen off about 10 seconds after its activation screen appears;
+the log then says `AppleM2CLCD: turned off`.
+
 ## What you need
 
 - A Pi Zero, Zero W, or Zero WH (BCM2835). **Not** a Zero 2 W.

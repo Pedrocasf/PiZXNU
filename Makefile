@@ -80,7 +80,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image test-syscalls test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image test-syscalls test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -173,6 +173,27 @@ $(BUILD)/piboot_threads.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS
 
 $(BUILD)/kernel.threads.img: $(BUILD)/piboot_threads.elf
 	llvm-objcopy -O binary $< $@
+
+# For a card with iOS on it (tools/make-ios-sd.py --boot): the firmware passes
+# no arguments on the real Pi, so they are in the image.
+IOS_ARGS ?= rd=disk0s1 hfsfirst=1 iosdev=N72AP,iPod2,1
+$(BUILD)/piboot/main_ios.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS)"' -c $< -o $@
+
+$(BUILD)/piboot_ios.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_ios.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.ios.img: $(BUILD)/piboot_ios.elf
+	llvm-objcopy -O binary $< $@
+
+# The boot partition's files for that card.
+sdcard-ios: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	$(MAKE) $(BUILD)/kernel.ios.img
+	rm -rf $(BUILD)/sdcard-ios && mkdir -p $(BUILD)/sdcard-ios
+	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
+	   $(BUILD)/sdcard-ios/
+	cp $(BUILD)/kernel.ios.img $(BUILD)/sdcard-ios/kernel.img
 
 # PiBoot with USB diagnostics on the LED and a load window that stays open.
 $(BUILD)/piboot/main_usbdiag.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h

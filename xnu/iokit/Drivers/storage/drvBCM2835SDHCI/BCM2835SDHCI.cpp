@@ -31,6 +31,7 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/libkern.h>
 
+#include <pexpert/pexpert.h>
 #include <pexpert/arm/bcm2835.h>
 
 #include <sys/param.h>
@@ -1159,6 +1160,27 @@ BCM2835SDHCI::mbrDetect(void)
 			continue;
 		if (isHfsSignature(sector_buf))
 			partitions[i].hfs = true;
+	}
+
+	/*
+	 * iOS wants its volumes at disk0s1 and disk0s2, but the Pi's boot
+	 * partition comes first on the card. With "hfsfirst=1" the HFS
+	 * partitions get the first numbers and the others follow.
+	 */
+	uint32_t hfs_first = 0;
+	if (PE_parse_boot_argn("hfsfirst", &hfs_first, sizeof(hfs_first)) &&
+	    hfs_first != 0) {
+		BCM2835MBRPartition sorted[MBR_PARTITION_COUNT];
+		uint32_t n = 0;
+
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++)
+			if (partitions[i].hfs)
+				sorted[n++] = partitions[i];
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++)
+			if (!partitions[i].hfs)
+				sorted[n++] = partitions[i];
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++)
+			partitions[i] = sorted[i];
 	}
 
 	return true;
