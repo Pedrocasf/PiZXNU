@@ -21,3 +21,10 @@ CMakeUserPresets.json
 /build/
 /tools/src/
 /tools/prefix/
+
+# Apple firmware: never commit
+*.ipsw
+*.dmg
+*.img3
+dyld_shared_cache_*
+/ios-files/
