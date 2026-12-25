@@ -4,7 +4,7 @@ Sends a kernel (or a new PiBoot) to PiBoot's load window over the Pi's USB
 serial console, then shows the console. Windows PowerShell 5.1 or later.
 
 .DESCRIPTION
-  piload.ps1 [-Port COM12] [-PiBoot] [-NoMonitor] FILE
+  piload.ps1 [-Port COM12] [-Wait SECONDS] [-PiBoot] [-NoMonitor] FILE
 
 FILE is a Mach-O kernel (build\mach_kernel.early) or, with -PiBoot, a PiBoot
 image (build\kernel.img). The port defaults to the Pi's USB serial device
@@ -16,6 +16,7 @@ param(
     [Parameter(Mandatory = $true, Position = 0)][string]$File,
     [string]$Port = "",
     [int]$Baud = 115200,
+    [int]$Wait = 30,            # seconds to wait for the port to appear
     [switch]$PiBoot,
     [switch]$NoMonitor
 )
@@ -164,7 +165,7 @@ $hdr = New-Object byte[] 16
 
 $name = Find-PiPort
 Note ("waiting for " + $(if ($name) { $name } else { "the Pi's USB serial port (1209:0001)" }))
-if (-not (Open-Pi 30)) { throw "no serial port appeared" }
+if (-not (Open-Pi $Wait)) { throw "no serial port appeared" }
 
 $sent = $false; $resetSent = $false
 $deadline = (Get-Date).AddSeconds(60)

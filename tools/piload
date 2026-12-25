@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Sends a kernel to PiBoot's load window and shows the console.
-#   tools/piload [--piboot] [--no-monitor] [--port PORT] [FILE]
+#   tools/piload [--piboot] [--no-monitor] [--port PORT] [--wait SECONDS] [FILE]
 # FILE defaults to build/mach_kernel.early (build/kernel.img with --piboot).
 # Under WSL the Pi's USB serial port belongs to Windows, so this runs
 # tools/piload.ps1 there; elsewhere it runs tools/piload.py.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-piboot=0 monitor=1 port="" file=""
+piboot=0 monitor=1 port="" file="" wait=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --piboot) piboot=1 ;;
         --no-monitor) monitor=0 ;;
         --port) port="$2"; shift ;;
+        --wait) wait="$2"; shift ;;   # Windows/WSL: how long to wait for the Pi to appear
         -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
         *) file="$1" ;;
     esac
@@ -26,6 +27,7 @@ if grep -qi microsoft /proc/version 2>/dev/null && [ -x "$ps" ] && [[ "$port" !=
     [ $piboot = 1 ] && args+=(-PiBoot)
     [ $monitor = 0 ] && args+=(-NoMonitor)
     [ -n "$port" ] && args+=(-Port "$port")
+    [ -n "$wait" ] && args+=(-Wait "$wait")
     exec "$ps" "${args[@]}"
 fi
 args=("$file")
