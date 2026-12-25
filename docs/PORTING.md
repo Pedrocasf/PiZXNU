@@ -347,9 +347,9 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 46 checks of
-   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap and faults.
-   All 46 passed on a real Pi Zero v1.3 the same day.
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 60 checks of
+   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP and
+   signal handlers. All 60 passed on a real Pi Zero v1.3 the same day.
    - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
      (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
      and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
@@ -359,9 +359,12 @@ when phase 5 starts.
    - Faults in user programs raise Mach exceptions and become signals.
    - `SCTLR.U` is now set. Without it a real ARM1176 silently rotates
      unaligned loads, which QEMU does not show; HFS+ failed to mount.
-   - Not done: calling signal handlers (`sendsig`/`sigreturn`: the process
-     gets SIGILL instead), VFP state, the commpage, dyld, and the 32-bit MIG
-     types mentioned above.
+   - VFP (`osfmk/arm/vfp.c`): registers are loaded at a thread's first VFP
+     instruction and saved at the next switch. FPSCR starts in RunFast mode.
+   - Signal handlers: `sendsig()`/`sigreturn()` with the ucontext and mcontext
+     of the iOS SDK. How the trampoline gets its arguments (r0-r3, fifth on
+     the stack) is still to be checked against iOS 4.2.1's libSystem.
+   - Not done: the commpage, dyld, and the 32-bit MIG types mentioned above.
 
    **Thread review and self-test (2026-12-25).** `make test-threads` boots
    the full kernel with `threadtest=1`, which runs `osfmk/arm/thread_test.c`

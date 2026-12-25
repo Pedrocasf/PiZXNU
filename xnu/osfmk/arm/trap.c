@@ -60,6 +60,7 @@
 
 #include <arm/thread.h>
 #include <arm/trap.h>
+#include <arm/vfp.h>
 #include <arm/pmap.h>
 #include <arm/proc_reg.h>
 #include <arm/cpu_data_internal.h>
@@ -134,6 +135,13 @@ sleh_undef(arm_saved_state_t *state)
 	if (saved_state_is_user(state)) {
 		/* lr points after the instruction; report the instruction. */
 		state->pc -= (state->cpsr & 0x20) ? 2 : 4;
+		if (arm_vfp_fault())
+			return;		/* VFP was off: try again */
+		if (arm_vfp_exception()) {
+			ml_set_interrupts_enabled(TRUE);
+			arm_user_exception(EXC_ARITHMETIC, 0, state->pc);
+			/*NOTREACHED*/
+		}
 		ml_set_interrupts_enabled(TRUE);
 		arm_user_exception(EXC_BAD_INSTRUCTION, EXC_ARM_UNDEFINED, state->pc);
 		/*NOTREACHED*/
@@ -391,4 +399,6 @@ arm_exception_init(void)
 	sctlr |= (1u << 13);			/* SCTLR.V: high vectors */
 	__asm__ volatile("mcr p15, 0, %0, c1, c0, 0" :: "r"(sctlr) : "memory");
 	arm_isb();
+
+	arm_vfp_init();
 }

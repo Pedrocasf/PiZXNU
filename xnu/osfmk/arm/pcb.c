@@ -61,6 +61,7 @@
 #include <arm/pmap.h>
 #include <arm/machine_routines.h>
 #include <arm/vmparam.h>
+#include <arm/vfp.h>
 
 /* The user-mode CPSR value: ARM state, no interrupts masked. */
 #define ARM_USER_CPSR_DEFAULT	0x10
@@ -113,6 +114,7 @@ get_user_regs(thread_t thread)
 struct arm_vfpsaved_state *
 find_user_vfp(thread_t thread)
 {
+	arm_vfp_save(thread);
 	return (thread->machine.upcb != NULL) ? &thread->machine.uvfp : NULL;
 }
 
@@ -157,8 +159,7 @@ kern_return_t
 machine_thread_state_initialize(thread_t thread)
 {
 	bzero(&thread->machine.uss, sizeof(thread->machine.uss));
-	bzero(&thread->machine.uvfp, sizeof(thread->machine.uvfp));
-	thread->machine.vfp_valid = FALSE;
+	arm_vfp_discard(thread);
 	thread->machine.uss.cpsr = ARM_USER_CPSR_DEFAULT;
 	if (thread->task != kernel_task)
 		thread->machine.upcb = &thread->machine.uss;
@@ -216,6 +217,7 @@ machine_thread_get_state(thread_t thread, thread_flavor_t flavor,
 			return KERN_INVALID_ARGUMENT;
 		vs = (arm_vfp_state_t *)tstate;
 		bzero(vs, sizeof(*vs));
+		arm_vfp_save(thread);
 		if (thread->machine.vfp_valid) {
 			for (i = 0; i < 32; i++)
 				vs->r[i] = thread->machine.uvfp.r[i];
@@ -279,6 +281,7 @@ machine_thread_set_state(thread_t thread, thread_flavor_t flavor,
 		if (count < ARM_VFP_STATE_COUNT)
 			return KERN_INVALID_ARGUMENT;
 		vs = (arm_vfp_state_t *)tstate;
+		arm_vfp_save(thread);
 		for (i = 0; i < 32; i++)
 			thread->machine.uvfp.r[i] = vs->r[i];
 		thread->machine.uvfp.fpscr = vs->fpscr;
@@ -312,6 +315,8 @@ machine_thread_dup(thread_t self, thread_t target)
 	if (src == NULL)
 		return KERN_FAILURE;
 	bcopy(src, dst, sizeof(*src));
+	arm_vfp_save(self);
+	arm_vfp_save(target);
 	target->machine.uvfp = self->machine.uvfp;
 	target->machine.vfp_valid = self->machine.vfp_valid;
 #ifdef MACH_BSD
@@ -371,6 +376,7 @@ act_thread_csave(void)
 	ctx = (struct arm_act_context *)kalloc(sizeof(*ctx));
 	if (ctx == NULL)
 		return NULL;
+	arm_vfp_save(thread);
 	ctx->ss = *thread->machine.upcb;
 	ctx->fs = thread->machine.uvfp;
 	ctx->vfp_valid = thread->machine.vfp_valid;
@@ -388,6 +394,7 @@ act_thread_catt(void *ctxp)
 	thread = current_thread();
 	if (thread->machine.upcb == NULL)
 		thread->machine.upcb = &thread->machine.uss;
+	arm_vfp_save(thread);
 	*thread->machine.upcb = ctx->ss;
 	thread->machine.uvfp = ctx->fs;
 	thread->machine.vfp_valid = ctx->vfp_valid;
@@ -449,6 +456,7 @@ machine_stack_handoff(thread_t old, thread_t new)
 
 	assert(stack != 0);
 	assert(old != new);
+	arm_vfp_save(old);
 	if (stack == old->reserved_stack) {
 		assert(new->reserved_stack);
 		old->reserved_stack = new->reserved_stack;
@@ -470,6 +478,7 @@ machine_switch_context(thread_t old, thread_continue_t continuation,
 {
 	if (old == new)
 		panic("machine_switch_context: old == new (%p)", old);
+	arm_vfp_save(old);
 
 	if (new->map->pmap != old->map->pmap)
 		pmap_switch(new->map->pmap);

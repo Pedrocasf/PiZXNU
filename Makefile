@@ -192,7 +192,7 @@ threadtest-image: full
 
 # System calls: user/systest.c as /sbin/launchd on its own ramdisk.
 $(BUILD)/systest: user/systest.c
-	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector -msoft-float \
+	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
 	    -Os -Wall -Wextra -c -o $@.o $<
 	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
 

@@ -69,6 +69,79 @@ __asm__(
 	"	str	r1, [r2, #4]\n"
 	"	pop	{r4-r8, r10, r11, pc}\n"
 	"	.align	2\n"
+	/* What libSystem's _sigtramp does: r0 handler, r1 style, r2-r3, [sp]. */
+	"	.globl _sigtramp\n"
+	"_sigtramp:\n"
+	"	mov	r4, r1\n"
+	"	ldr	r5, [sp]\n"
+	"	mov	r12, r0\n"
+	"	mov	r0, r2\n"
+	"	mov	r1, r3\n"
+	"	mov	r2, r5\n"
+	"	blx	r12\n"
+	"	mov	r0, r5\n"
+	"	mov	r1, r4\n"
+	"	mov	r12, #184\n"
+	"	svc	#0x80\n"
+	"	udf	#0\n"
+	/*
+	 * u32 regs_probe(u32 pid, u32 sig): kill(pid, sig) with known values
+	 * in r4-r11 and d0-d15; returns 0 if all of them survive.
+	 */
+	"	.globl _regs_probe\n"
+	"_regs_probe:\n"
+	"	push	{r4-r11, lr}\n"
+	"	mov	r4, #0x44\n"
+	"	mov	r5, #0x55\n"
+	"	mov	r6, #0x66\n"
+	"	mov	r8, #0x88\n"
+	"	mov	r9, #0x99\n"
+	"	mov	r10, #0xaa\n"
+	"	mov	r11, #0xbb\n"
+	"	vmov	d0, r4, r5\n"
+	"	vmov	d8, r6, r8\n"
+	"	vmov	d15, r10, r11\n"
+	"	mov	r2, #1\n"
+	"	mov	r12, #37\n"
+	"	svc	#0x80\n"
+	"	eor	r0, r4, #0x44\n"
+	"	eor	r1, r5, #0x55\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r6, #0x66\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r8, #0x88\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r9, #0x99\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r10, #0xaa\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r11, #0xbb\n"
+	"	orr	r0, r0, r1\n"
+	"	vmov	r1, r2, d0\n"
+	"	eor	r1, r1, r4\n"
+	"	eor	r2, r2, r5\n"
+	"	orr	r0, r0, r1\n"
+	"	orr	r0, r0, r2\n"
+	"	vmov	r1, r2, d8\n"
+	"	eor	r1, r1, r6\n"
+	"	eor	r2, r2, r8\n"
+	"	orr	r0, r0, r1\n"
+	"	orr	r0, r0, r2\n"
+	"	vmov	r1, r2, d15\n"
+	"	eor	r1, r1, r10\n"
+	"	eor	r2, r2, r11\n"
+	"	orr	r0, r0, r1\n"
+	"	orr	r0, r0, r2\n"
+	"	pop	{r4-r11, pc}\n"
+	/* Load or store all of d0-d15. */
+	"	.globl _vfp_load\n"
+	"_vfp_load:\n"
+	"	vldmia	r0, {d0-d15}\n"
+	"	bx	lr\n"
+	"	.globl _vfp_store\n"
+	"_vfp_store:\n"
+	"	vstmia	r0, {d0-d15}\n"
+	"	bx	lr\n"
 	"	.globl _raw_vfork\n"
 	"_raw_vfork:\n"
 	"	mov	r12, #66\n"
@@ -364,6 +437,211 @@ test_vfork(void)
 	check((u32)res != 0 && status == 3 << 8, "vfork and exit");
 }
 
+/* ---- floating point ---- */
+
+void	vfp_load(const u32 *);
+void	vfp_store(u32 *);
+u32	regs_probe(u32 pid, u32 sig);
+
+/* Keeps its own values in every VFP register for ms; returns 1 if they last. */
+static u32
+vfp_hold(u32 seed, u32 ms)
+{
+	u32 in[32], out[32], i, ok = 1, rounds = 0;
+	u64 end = now() + ms * 1000;
+
+	do {
+		for (i = 0; i < 32; i++)
+			in[i] = seed + rounds * 64 + i;
+		vfp_load(in);
+		/* Long enough for the timer to switch processes sometimes. */
+		for (i = 0; i < 20000; i++)
+			__asm__ volatile("");
+		vfp_store(out);
+		for (i = 0; i < 32; i++)
+			ok &= in[i] == out[i];
+		rounds++;
+	} while (ok && now() < end);
+	return ok;
+}
+
+static void child_vfp(void)
+{
+	u32 regs[32], i, ok = 1;
+
+	vfp_store(regs);			/* the parent's, through fork */
+	for (i = 0; i < 32; i++)
+		ok &= regs[i] == 0x1000 + i;
+	call1(SYS_exit, ok && vfp_hold(0x40000000, 300) ? 5 : 6);
+}
+
+static void
+test_vfp(void)
+{
+	u32 regs[32], i, status = 0, fpscr, lo, hi, pid;
+
+	__asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+	check(fpscr == 0x03000000, "FPSCR starts in RunFast mode");
+	/* 1.5 * 2.25 + 1.5 = 4.875 */
+	__asm__ volatile("vmov d0, %2, %3\n vmov d1, %2, %4\n vmul.f64 d2, d0, d1\n"
+	    "vadd.f64 d2, d2, d0\n vmov %0, %1, d2" : "=&r"(lo), "=&r"(hi) :
+	    "r"(0), "r"(0x3ff80000), "r"(0x40020000) : "d0", "d1", "d2");
+	check(lo == 0 && hi == 0x40138000, "double arithmetic");
+
+	for (i = 0; i < 32; i++)
+		regs[i] = 0x1000 + i;
+	vfp_load(regs);
+	call0(SYS_fork);
+	if (last.r1)
+		child_vfp();
+	pid = last.r0;
+	i = vfp_hold(0x20000000, 300);
+	call(SYS_wait4, pid, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+	check(i && status == 5 << 8, "two processes keep their VFP registers");
+}
+
+/* ---- signal handlers ---- */
+
+#define SYS_sigaction	46
+#define SYS_sigprocmask	48
+#define SYS_sigaltstack	53
+#define SYS_setitimer	83
+#define SIGALRM		14
+#define SIGCHLD		20
+#define SIGUSR1		30
+#define SIGUSR2		31
+#define SA_ONSTACK	1
+#define SA_RESTART	2
+#define SA_SIGINFO	0x40
+#define EINTR		4
+
+void	sigtramp(void);
+static volatile u32 sig_count, sig_number, sig_addr, sig_code, sig_sp, sig_pid;
+
+static void
+handler(u32 sig, const u32 *info, u32 *uctx)
+{
+	u32 junk[32], i;
+	u32 *mctx = (u32 *)uctx[7];
+
+	sig_count++;
+	sig_number = sig;
+	sig_code = info[2];
+	sig_pid = info[3];
+	sig_addr = info[6];
+	sig_sp = (u32)&i;
+	for (i = 0; i < 32; i++)
+		junk[i] = 0xdeadbeef;
+	vfp_load(junk);
+	/* Skip the instruction that faulted: pc is after es and r0-lr. */
+	if (sig == SIGSEGV || sig == SIGILL)
+		mctx[3 + 15] += 4;
+}
+
+static int
+catch_signal(u32 sig, u32 flags)
+{
+	u32 act[4] = { (u32)handler, (u32)sigtramp, 0, flags };
+
+	sig_count = 0;
+	return call3(SYS_sigaction, sig, act, 0);
+}
+
+/* Not in process 1: the kernel leaves the child's pid out for init. */
+static void child_sigchld(void)
+{
+	u32 pid;
+
+	catch_signal(SIGCHLD, SA_SIGINFO | SA_RESTART);
+	call0(SYS_fork);
+	if (last.r1)
+		call1(SYS_exit, 9);
+	pid = last.r0;
+	call(SYS_wait4, pid, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	call0(SYS_getpid);
+	call1(SYS_exit, sig_count == 1 && sig_number == SIGCHLD && sig_pid == pid ? 5 : 6);
+}
+
+static void
+test_signals(void)
+{
+	static u32 altstack[4096];
+	u32 ss[3] = { (u32)altstack, sizeof(altstack), 0 };
+	u32 timer[4] = { 0, 0, 0, 30000 }, r, w, c = 0, set, pid, sum;
+	int e;
+
+	catch_signal(SIGUSR1, SA_SIGINFO);
+	r = regs_probe(1, SIGUSR1);
+	check(sig_count == 1 && sig_number == SIGUSR1, "a handler runs");
+	check(r == 0, "registers survive a handler, VFP included");
+
+	catch_signal(SIGSEGV, SA_SIGINFO);
+	*(volatile u32 *)0x10000000 = 1;
+	check(sig_count == 1 && sig_addr == 0x10000000 && sig_code == 1,
+	    "SIGSEGV handler: address, code, changed pc");
+	catch_signal(SIGILL, SA_SIGINFO);
+	__asm__ volatile("udf #0");
+	check(sig_count == 1, "SIGILL handler");
+
+	call2(SYS_sigaltstack, ss, 0);
+	catch_signal(SIGUSR2, SA_SIGINFO | SA_ONSTACK);
+	call3(SYS_kill, 1, SIGUSR2, 1);
+	check(sig_count == 1 && sig_sp > (u32)altstack &&
+	    sig_sp < (u32)altstack + sizeof(altstack), "alternate signal stack");
+	call3(SYS_kill, 1, SIGUSR2, 1);
+	check(sig_count == 2 && sig_sp > (u32)altstack &&
+	    sig_sp < (u32)altstack + sizeof(altstack), "alternate stack again");
+
+	set = 1u << (SIGUSR1 - 1);
+	catch_signal(SIGUSR1, 0);
+	call3(SYS_sigprocmask, 1, &set, 0);	/* SIG_BLOCK */
+	call3(SYS_kill, 1, SIGUSR1, 1);
+	sum = sig_count;
+	call3(SYS_sigprocmask, 2, &set, 0);	/* SIG_UNBLOCK */
+	check(sum == 0 && sig_count == 1, "a blocked signal waits");
+
+	/* A timer interrupts code that makes no system calls. */
+	catch_signal(SIGALRM, SA_SIGINFO);
+	call3(SYS_setitimer, 0, timer, 0);
+	{
+		u32 regs[32], out[32], i, ok = 1;
+
+		for (i = 0; i < 32; i++)
+			regs[i] = 0x7000 + i;
+		vfp_load(regs);
+		for (i = 0; i < 400000000 && sig_count == 0; i++)
+			;
+		vfp_store(out);
+		for (i = 0; i < 32; i++)
+			ok &= out[i] == regs[i];
+		check(sig_count == 1 && ok, "timer signal in a loop");
+	}
+
+	call0(SYS_pipe);
+	r = last.r0;
+	w = last.r1;
+	catch_signal(SIGALRM, 0);
+	call3(SYS_setitimer, 0, timer, 0);
+	e = call3(SYS_read, r, &c, 1);
+	check(e == EINTR && sig_count == 1, "read is interrupted: EINTR");
+	catch_signal(SIGALRM, SA_RESTART);
+	call0(SYS_fork);
+	if (last.r1) {
+		u64 t = now() + 100000;
+
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+		call3(SYS_write, w, "x", 1);
+		call1(SYS_exit, 9);
+	}
+	pid = last.r0;
+	call3(SYS_setitimer, 0, timer, 0);
+	e = call3(SYS_read, r, &c, 1);
+	check(e == 0 && last.r0 == 1 && c == 'x' && sig_count >= 1,
+	    "SA_RESTART restarts read");
+	call(SYS_wait4, pid, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	check(run_child(child_sigchld) == 5 << 8, "SIGCHLD says which child");
+}
+
 static void
 test_mach(void)
 {
@@ -478,6 +756,8 @@ main(u32 *sp)
 	test_bsd();
 	test_vfork();
 	test_mach();
+	test_vfp();
+	test_signals();
 	if (failures) {
 		put("syscall self-test: FAILED ");
 		putnum((u32)failures);
