@@ -6,3 +6,4 @@ iokit/Drivers/platform/drvBCM2835PlatformExpert/BCM2835PlatformExpert.cpp	option
 iokit/Drivers/storage/drvBCM2835SDHCI/BCM2835SDHCI.cpp		optional iokitcpp
 iokit/Drivers/graphics/drvBCM2835Display/IOCoreSurface.cpp	optional iokitcpp
 iokit/Drivers/graphics/drvBCM2835Display/BCM2835Display.cpp	optional iokitcpp
+iokit/Drivers/hid/drvPiConsoleHID/PiConsoleHID.cpp		optional iokitcpp

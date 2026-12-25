@@ -1071,6 +1071,72 @@ test_display(void)
 	    "nothing outside of a picture");
 }
 
+/*
+ * The touch panel, as iOS's input plug-in uses it. Whoever runs this has to
+ * send "tap 80 120" over the console (tools/pi_input.py); without one in 10
+ * seconds that part is left out.
+ */
+static void
+test_input(void)
+{
+	static const u32 options[2] = { 0x30001, 1 };	/* down, up */
+	volatile u32 *queue = 0, *e;
+	u32 host, task, master = 0, touch, tries, n, i;
+	int good = 1;
+
+	call0((u32)-29);
+	host = last.r0;
+	call0((u32)-28);
+	task = last.r0;
+	if (rpc(host, 205, 6, 0))
+		master = rpc_port();
+	touch = open_service(master, task, "<dict><key>IOPropertyMatch</key>"
+	    "<dict><key>HIDServiceSupport</key><true/>"
+	    "<key>PrimaryUsagePage</key><integer>13</integer></dict></dict>");
+	check(touch != 0, "a touch panel");
+	if (touch == 0)
+		return;
+	check(method(touch, 0, &master, 1, 0, 0, 0, 0) != 0, "open the panel");
+	big_msg[6] = 1;
+	big_msg[7] = task;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	put_ndr(10);
+	big_msg[12] = 0;			/* type */
+	big_msg[13] = 0;
+	big_msg[14] = 0;
+	big_msg[15] = 1;			/* anywhere */
+	if (rpc(touch, 2819, 16, 1) && big_reply[8] == 0)
+		queue = (volatile u32 *)big_reply[9];
+	check(queue != 0, "the panel's queue");
+	if (queue == 0)
+		return;
+
+	put("syscall self-test: waiting for a tap\n");
+	/* Each entry: its size, a header, and two events. */
+	n = 4 + 24 + 2 * 92;
+	for (tries = 0; tries < 100 && queue[2] < 2 * n; tries++) {
+		u64 t = now() + 100000;
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+	}
+	if (queue[2] == 0) {
+		put("syscall self-test: nobody tapped\n");
+		return;
+	}
+	for (i = 0; i < 2 && good; i++) {
+		e = &queue[3 + i * n / 4];
+		good = e[0] == n - 4 && e[6] == 2 &&
+		    e[7] == 92 && e[8] == 11 && e[11] == options[i] &&
+		    e[12] == 0x4000 && e[13] == 0x4000 && e[16] == 0x23 &&
+		    e[18] == 7 &&
+		    e[30] == 92 && e[31] == 11 && e[34] == options[i] &&
+		    e[35] == 0x4000 && e[36] == 0x4000 && e[39] == 0x22;
+	}
+	check(good, "a tap at a quarter of the screen");
+	if (good)
+		put("syscall self-test: tap received\n");
+}
+
 static int
 same(const char *a, const char *b)
 {
@@ -1099,6 +1165,7 @@ main(u32 *sp)
 	test_vfork();
 	test_mach();
 	test_display();
+	test_input();
 	test_commpage();
 	test_vfp();
 	test_signals();

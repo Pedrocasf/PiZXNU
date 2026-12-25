@@ -345,10 +345,11 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 81 checks of
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 85 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP,
-   signal handlers, the commpage and the display. All 81 passed on a real Pi
-   Zero v1.3 the same day. The test leaves a pattern on the screen: red,
+   signal handlers, the commpage, the display and the touch panel. All
+   passed on a real Pi Zero v1.3 the same day. To test touch there, send
+   `tap 80 120` while it waits for one; without it that check is left out. The test leaves a pattern on the screen: red,
    green, blue and white bars, dark on the left, in a white frame. In QEMU
    every pixel of it is compared.
    - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
@@ -706,10 +707,11 @@ when phase 5 starts.
    - Our MIG gives back every port argument without looking whether there is
      one, so `ipc_port_release_send()` does.
    - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
-     `sysctl` and `proc_info` requests return `ENOTSUP`. There is no touch
-     input, so nobody can use what is on the screen.
+     `sysctl` and `proc_info` requests return `ENOTSUP`. iOS is not
+     activated, so there is nothing on the screen to press yet.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
-   primary MBR partition support; SDHOST, USB (DWC OTG) and input remain.
+   primary MBR partition support; SDHOST, USB (DWC OTG) and a real
+   touch panel remain.
    - **Display** (`iokit/Drivers/graphics/drvBCM2835Display`). iOS draws with
      its own window server, in software if there is no graphics chip, and
      needs two services from the kernel. `IOCoreSurfaceRoot` hands out
@@ -725,7 +727,21 @@ when phase 5 starts.
      frames are timed by a 60 Hz timer, not the screen's own signal.
    - Not supported: turned layers, video formats (planes) on the display.
    - All mailbox calls go through `pexpert/arm/pe_mbox.c`.
-   iOS's other drivers (multitouch and so on) need
+   - **Input** (`iokit/Drivers/hid/drvPiConsoleHID`). Touches and buttons
+     come from a PC over the console: `tools/piload --touch` or `--input`
+     sends short commands (`pexpert/arm/console_input.h`), which
+     `pe_serial.c` takes out of what is typed.
+   - iOS opens every service with the property `HIDServiceSupport`, through
+     IOHIDFamily's plug-in, which only takes a class named
+     `IOHIDEventService`. The plug-in maps an `IODataQueue`; each entry is a
+     24-byte header and the events. In 4.2.1 an event has a 20-byte header,
+     without the depth field of the published sources.
+   - SpringBoard looks for a touch panel with usage page 13, usage 12, and
+     wants a "hand" event with a "finger" event inside, positions from 0 to 1.
+     Home and Power are the keys 0x40 and 0x30 of the consumer page.
+   - A real iPod's touch panel driver sends raw frames that Apple's
+     MultitouchHID plug-in turns into such events. We leave that out.
+   iOS's other drivers need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so
    that drivers don't need a separate loader.
