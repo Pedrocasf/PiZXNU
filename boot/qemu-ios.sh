@@ -32,6 +32,7 @@ monitor="none"
 tmp="$(mktemp -d /tmp/pzmon.XXXXXX)"
 trap 'rm -rf "${tmp:?}"' EXIT
 if [ -n "${IOS_INPUT:-}" ]; then
+    python3 "$root/tools/pi_input.py" "$IOS_INPUT" > /dev/null	# is it valid?
     python3 "$root/tools/piload.py" --port "unix:$tmp/serial" --attach \
         --input "$IOS_INPUT" < /dev/null > /dev/null 2>&1 &
     trap 'kill %1 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
