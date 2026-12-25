@@ -5,6 +5,7 @@
  * iOS's libsyscall, reports on /dev/console and halts the machine.
  */
 
+typedef unsigned char u8;
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
@@ -1138,6 +1139,65 @@ test_input(void)
 }
 
 static int
+packed_byte_ok(const u8 *p, u32 i)
+{
+	return *p == (u8)((i >> 3) * 5 ^ (i >> 11));
+}
+
+/* The compressed files that tools/make-hfs-ramdisk.py --packed makes. */
+static void
+test_compressed(void)
+{
+	static const struct {
+		const char *path;
+		u32 size;
+	} files[3] = {
+		{ "/packed-a", 5000 },		/* in the attribute */
+		{ "/packed-b", 1000 },		/* the same, not packed */
+		{ "/packed-c", 150000 },	/* in the resource fork */
+	};
+	static u8 part[3000];
+	u32 f, i, n, at, fd;
+	const u8 *map;
+	int e;
+
+	for (f = 0; f < 3; f++) {
+		check(call2(SYS_open, files[f].path, 0) == 0,
+		    "open a compressed file");
+		if (last.carry)
+			return;
+		fd = last.r0;
+		check(call(SYS_lseek, fd, 0, 0, 2, 0, 0, 0, 0, 0, 0) == 0 &&
+		    last.r0 == files[f].size, "size of a compressed file");
+		/* Mapped first, so that reading does not bring the pages in. */
+		e = call(SYS_mmap, 0, files[f].size, 1, 2, fd, 0, 0, 0, 0, 0);
+		map = (const u8 *)last.r0;
+		i = files[f].size / 2;
+		check(e == 0 && packed_byte_ok(map + i, i),
+		    "map a compressed file");
+		call(SYS_lseek, fd, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+		for (at = 0; ; at += n) {
+			if (call3(SYS_read, fd, part, sizeof(part)) != 0)
+				break;
+			n = last.r0;
+			for (i = 0; i < n && packed_byte_ok(part + i, at + i);)
+				i++;
+			if (n == 0 || i < n)
+				break;
+		}
+		check(at == files[f].size && last.r0 == 0 && !last.carry,
+		    "read a compressed file");
+		for (i = 0; e == 0 && i < files[f].size &&
+		    packed_byte_ok(map + i, i);)
+			i++;
+		check(i == files[f].size, "all of a mapped compressed file");
+		if (e == 0)
+			call2(SYS_munmap, map, files[f].size);
+		call1(SYS_close, fd);
+	}
+}
+
+static int
 same(const char *a, const char *b)
 {
 	while (*a && *a == *b)
@@ -1162,6 +1222,7 @@ main(u32 *sp)
 	check(argc == 1 && same(argv[0], SELF), "arguments of process 1");
 	test_unaligned();
 	test_bsd();
+	test_compressed();
 	test_vfork();
 	test_mach();
 	test_display();

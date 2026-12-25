@@ -176,7 +176,7 @@ $(BUILD)/kernel.threads.img: $(BUILD)/piboot_threads.elf
 
 # For a card with iOS on it (tools/make-ios-sd.py --boot): the firmware passes
 # no arguments on the real Pi, so they are in the image.
-IOS_ARGS ?= rd=disk0s1 hfsfirst=1 iosdev=N72AP,iPod2,1
+IOS_ARGS ?= rd=disk0s1 hfsfirst=1 iosdev=N72DEV,iPod2,1
 $(BUILD)/piboot/main_ios.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
 	@mkdir -p $(dir $@)
 	$(BCC) $(BCFLAGS) -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS)"' -c $< -o $@
@@ -218,7 +218,7 @@ $(BUILD)/systest: user/systest.c
 	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
 
 $(BUILD)/ramdisk.sys.img: $(BUILD)/systest tools/make-hfs-ramdisk.py
-	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/systest --size-mb 1 --output $@
+	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/systest --packed --size-mb 1 --output $@
 
 $(BUILD)/piboot/ramdisk_blob_sys.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.sys.img
 	@mkdir -p $(dir $@)

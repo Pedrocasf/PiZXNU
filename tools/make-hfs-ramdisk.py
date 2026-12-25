@@ -20,6 +20,7 @@ Everything is written in HFS+'s on-disk big-endian order.  The layout is:
 import argparse
 import struct
 import sys
+import zlib
 from datetime import datetime, timezone
 
 BLOCK_SIZE = 4096
@@ -65,6 +66,12 @@ CATALOG_BLOCKS = 2
 ALLOCATION_START = 5
 ALLOCATION_BLOCKS = 1
 INIT_START = ALLOCATION_START + ALLOCATION_BLOCKS
+
+# Compressed files for user/systest.c, which knows the sizes and contents.
+FS_PACKED_FILE_ID = FS_FIRST_USER_CATALOG_ID + 3
+KHFSPLUS_ATTR_KEY_MAX = 266
+UF_COMPRESSED = 0x20
+PACKED_BLOCK = 65536
 
 
 def blocks_for(size):
@@ -206,6 +213,73 @@ def catalog_file_record(file_id, date, size, start, blocks):
     return bytes(rec)
 
 
+def packed_contents(size):
+    return bytes(((i >> 3) * 5 ^ (i >> 11)) & 0xff for i in range(size))
+
+
+def packed_files():
+    """(name, com.apple.decmpfs attribute, resource fork) for each."""
+    def header(kind, size):
+        return b"fpmc" + struct.pack("<IQ", kind, size)
+
+    small = packed_contents(5000)
+    raw = packed_contents(1000)
+    large = packed_contents(150000)
+    blocks = [zlib.compress(large[i:i + PACKED_BLOCK])
+              for i in range(0, len(large), PACKED_BLOCK)]
+    blocks[1] = b"\xff" + large[PACKED_BLOCK:2 * PACKED_BLOCK]
+    table = struct.pack("<I", len(blocks))
+    at = 4 + 8 * len(blocks)
+    for block in blocks:
+        table += struct.pack("<II", at, len(block))
+        at += len(block)
+    data = table + b"".join(blocks)
+    fork = struct.pack(">IIII", 256, 256 + 4 + len(data), 4 + len(data), 50)
+    fork = fork.ljust(256, b"\0") + struct.pack(">I", len(data)) + data
+    fork += bytes(50)                   # the resource map, which nobody reads
+    return [("packed-a", header(3, len(small)) + zlib.compress(small), b""),
+            ("packed-b", header(3, len(raw)) + b"\xff" + raw, b""),
+            ("packed-c", header(4, len(large)), fork)]
+
+
+def packed_file_record(file_id, date, fork, start):
+    rec = bytearray(248)
+    struct.pack_into(">hHIIIIIII", rec, 0, KHFSPLUS_FILE_RECORD,
+                     2 | 4,             # has a thread record, and attributes
+                     0, file_id, date, date, date, date, date)
+    struct.pack_into(">IIBBHI", rec, 32, 0, 0, 0, UF_COMPRESSED, 0o100644, 1)
+    if fork:
+        blocks = blocks_for(len(fork))
+        write_fork(rec, 168, len(fork), BLOCK_SIZE, blocks, [(start, blocks)])
+    return bytes(rec)
+
+
+def build_attributes_btree(files):
+    name = "com.apple.decmpfs".encode("utf-16-be")
+    records = []
+    for i, (_, attribute, _) in enumerate(files):
+        key = struct.pack(">HIIH", 0, FS_PACKED_FILE_ID + i, 0,
+                          len(name) // 2) + name
+        records.append(struct.pack(">H", len(key)) + key +
+                       struct.pack(">IIII", 0x10, 0, 0, len(attribute)) +
+                       attribute + bytes(len(attribute) & 1))
+    header = build_header_node(
+        BLOCK_SIZE,
+        tree_depth=1,
+        root_node=1,
+        leaf_records=len(records),
+        first_leaf=1,
+        last_leaf=1,
+        max_key_length=KHFSPLUS_ATTR_KEY_MAX,
+        total_nodes=2,
+        free_nodes=0,
+        btree_type=0,
+        key_compare_type=0,
+        attributes=KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK,
+    )
+    return header + build_leaf_node(BLOCK_SIZE, records)
+
+
 def catalog_thread_record(record_type, parent_id, name):
     name_data, name_units = utf16_name(name)
     return struct.pack(">hHIH", record_type, 0, parent_id, name_units) + name_data
@@ -230,13 +304,14 @@ def build_extents_btree():
     return header + bytes(BLOCK_SIZE)
 
 
-def build_catalog_btree(volume_name, date, init_size=0):
+def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
     # Catalog records are sorted by (parentID, name).  The root's thread
     # record (parent 2, empty name) therefore sorts before the /dev folder
     # record (parent 2, "dev").
     root_folder = (catalog_key(FS_ROOT_PARENT_ID, volume_name) +
                    catalog_folder_record(FS_ROOT_FOLDER_ID, date,
-                                         valence=2 if init_size else 1))
+                                         valence=(2 if init_size else 1) +
+                                         len(files)))
     root_thread = (catalog_key(FS_ROOT_FOLDER_ID, "") +
                    catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
                                          FS_ROOT_PARENT_ID, volume_name))
@@ -246,6 +321,11 @@ def build_catalog_btree(volume_name, date, init_size=0):
                   catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
                                         FS_ROOT_FOLDER_ID, "dev"))
     records = [root_folder, root_thread, dev_folder]
+    for i, (name, _, fork) in enumerate(files):
+        records += [catalog_key(FS_ROOT_FOLDER_ID, name) +
+                    packed_file_record(FS_PACKED_FILE_ID + i, date, fork,
+                                       fork_start)]
+        fork_start += blocks_for(len(fork))
     if init_size:
         records += [
             catalog_key(FS_ROOT_FOLDER_ID, "sbin") +
@@ -262,6 +342,10 @@ def build_catalog_btree(volume_name, date, init_size=0):
             catalog_key(FS_INIT_FILE_ID, "") +
             catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
                                   FS_SBIN_FOLDER_ID, "launchd")]
+    for i, (name, _, _) in enumerate(files):
+        records += [catalog_key(FS_PACKED_FILE_ID + i, "") +
+                    catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
+                                          FS_ROOT_FOLDER_ID, name)]
 
     header = build_header_node(
         BLOCK_SIZE,
@@ -291,7 +375,8 @@ def write_fork(buf, offset, logical_size, clump_size, total_blocks, extents):
         be32(buf, offset + 20 + i * 8, count)
 
 
-def build_volume_header(total_blocks, free_blocks, date, init_size=0):
+def build_volume_header(total_blocks, free_blocks, date, init_size=0,
+                        file_count=0, attributes_start=0, next_block=0):
     vh = bytearray(512)
     be16(vh, 0, KHFSPLUS_SIG_WORD)
     be16(vh, 2, KHFSPLUS_VERSION)
@@ -302,17 +387,15 @@ def build_volume_header(total_blocks, free_blocks, date, init_size=0):
     be32(vh, 20, date)                           # modifyDate
     be32(vh, 24, date)                           # backupDate
     be32(vh, 28, date)                           # checkedDate
-    be32(vh, 32, 1 if init_size else 0)          # fileCount
+    be32(vh, 32, (1 if init_size else 0) + file_count)  # fileCount
     be32(vh, 36, 3 if init_size else 2)                              # folderCount (root and /dev)
     be32(vh, 40, BLOCK_SIZE)
     be32(vh, 44, total_blocks)
     be32(vh, 48, free_blocks)
-    be32(vh, 52, EXTENTS_START + EXTENTS_BLOCKS +
-         CATALOG_BLOCKS + ALLOCATION_BLOCKS +
-         blocks_for(init_size))                  # nextAllocation
+    be32(vh, 52, next_block)                     # nextAllocation
     be32(vh, 56, BLOCK_SIZE)                     # rsrcClumpSize
     be32(vh, 60, BLOCK_SIZE)                     # dataClumpSize
-    be32(vh, 64, FS_FIRST_USER_CATALOG_ID + 3)   # nextCatalogID
+    be32(vh, 64, FS_PACKED_FILE_ID + file_count)  # nextCatalogID
     be32(vh, 68, 1)                              # writeCount
     be64(vh, 72, 0)                              # encodingsBitmap
     # finderInfo[32] stays zero.
@@ -322,11 +405,15 @@ def build_volume_header(total_blocks, free_blocks, date, init_size=0):
                EXTENTS_BLOCKS, [(EXTENTS_START, EXTENTS_BLOCKS)])
     write_fork(vh, 272, CATALOG_BLOCKS * BLOCK_SIZE, BLOCK_SIZE,
                CATALOG_BLOCKS, [(CATALOG_START, CATALOG_BLOCKS)])
-    # attributesFile and startupFile stay all zero: the mount skips them.
+    if file_count:
+        write_fork(vh, 352, 2 * BLOCK_SIZE, BLOCK_SIZE, 2,
+                   [(attributes_start, 2)])
+    # Otherwise attributesFile stays all zero, as startupFile always does:
+    # the mount skips them.
     return bytes(vh)
 
 
-def build_image(volume_name, size_mb, init=b""):
+def build_image(volume_name, size_mb, init=b"", files=()):
     if not volume_name or len(volume_name) > 27:
         raise ValueError("volume name must be 1-27 characters")
     size = size_mb * 1024 * 1024
@@ -337,9 +424,12 @@ def build_image(volume_name, size_mb, init=b""):
     used = {0, EXTENTS_START, EXTENTS_START + 1,
             CATALOG_START, CATALOG_START + 1, ALLOCATION_START,
             total_blocks - 1}
-    used |= set(range(INIT_START, INIT_START + blocks_for(len(init))))
-    if INIT_START + blocks_for(len(init)) > total_blocks - 2:
-        raise ValueError("the init program does not fit")
+    attributes_start = INIT_START + blocks_for(len(init))
+    fork_start = attributes_start + (2 if files else 0)
+    end = fork_start + sum(blocks_for(len(fork)) for _, _, fork in files)
+    used |= set(range(INIT_START, end))
+    if end > total_blocks - 2:
+        raise ValueError("the files do not fit")
     image_init = INIT_START * BLOCK_SIZE
     free_blocks = total_blocks - len(used)
 
@@ -347,7 +437,16 @@ def build_image(volume_name, size_mb, init=b""):
     image = bytearray(size)
 
     extents = build_extents_btree()
-    catalog = build_catalog_btree(volume_name, date, len(init))
+    catalog = build_catalog_btree(volume_name, date, len(init), files,
+                                  fork_start)
+    if files:
+        tree = build_attributes_btree(files)
+        at = attributes_start * BLOCK_SIZE
+        image[at:at + len(tree)] = tree
+        at = fork_start * BLOCK_SIZE
+        for _, _, fork in files:
+            image[at:at + len(fork)] = fork
+            at += blocks_for(len(fork)) * BLOCK_SIZE
     image[image_init:image_init + len(init)] = init
     image[EXTENTS_START * BLOCK_SIZE:EXTENTS_START * BLOCK_SIZE + len(extents)] = extents
     image[CATALOG_START * BLOCK_SIZE:CATALOG_START * BLOCK_SIZE + len(catalog)] = catalog
@@ -358,7 +457,8 @@ def build_image(volume_name, size_mb, init=b""):
     image[ALLOCATION_START * BLOCK_SIZE:
           ALLOCATION_START * BLOCK_SIZE + BLOCK_SIZE] = bitmap
 
-    vh = build_volume_header(total_blocks, free_blocks, date, len(init))
+    vh = build_volume_header(total_blocks, free_blocks, date, len(init),
+                             len(files), attributes_start, end)
     image[1024:1024 + 512] = vh
     image[size - 1024:size - 512] = vh
     return bytes(image)
@@ -373,13 +473,16 @@ def main():
     ap.add_argument("--volume-name", default="PiZXNU",
                     help="HFS+ volume name (default: PiZXNU)")
     ap.add_argument("--init", help="program to install as /sbin/launchd")
+    ap.add_argument("--packed", action="store_true",
+                    help="add compressed files (/packed-a, -b and -c)")
     args = ap.parse_args()
 
     init = b""
     if args.init:
         with open(args.init, "rb") as f:
             init = f.read()
-    image = build_image(args.volume_name, args.size_mb, init)
+    image = build_image(args.volume_name, args.size_mb, init,
+                        packed_files() if args.packed else ())
     with open(args.output, "wb") as f:
         f.write(image)
 

@@ -1736,6 +1736,10 @@ static decmpfs_registration Type1Reg =
 
 #pragma mark --- decmpfs initialization ---
 
+#if __arm__
+extern void decmpfs_zlib_init(void);
+#endif
+
 void decmpfs_init()
 {
     static int done = 0;
@@ -1749,6 +1753,9 @@ void decmpfs_init()
     decompress_channel_mtx = lck_mtx_alloc_init(decmpfs_lockgrp, NULL);
     
     register_decmpfs_decompressor(CMP_Type1, &Type1Reg);
+#if __arm__
+    decmpfs_zlib_init(); /* PiZXNU: types 3 and 4, in decmpfs_zlib.c */
+#endif
     
     done = 1;
 }

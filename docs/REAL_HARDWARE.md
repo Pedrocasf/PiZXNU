@@ -105,7 +105,7 @@ and `disk0s2`. With the boot argument `hfsfirst=1` the SD driver numbers the
 HFS partitions first. This and the other arguments are inside `kernel.img`
 (`IOS_ARGS` in the Makefile), because the firmware passes none.
 
-iOS turns the screen off about 10 seconds after its activation screen appears;
+iOS turns the screen off about 10 seconds after its lock screen appears;
 the log then says `AppleM2CLCD: turned off`. This happened on a real Pi Zero
 v1.3 on 2026-12-25, about 80 to 120 seconds after the start.
 
@@ -120,7 +120,7 @@ The PC can touch the screen and press the buttons over the same USB cable:
 
 ```sh
 tools/piload --attach --touch                       # Windows/WSL: a window
-tools/piload --attach --input "0:home;3:tap 160 240;5:swipe 60 420 280 420"
+tools/piload --attach --input "0:home;2:slide 55 432 290 432 0.8"   # unlock
 ```
 
 `--touch` opens a window that stands for the iPod's screen; the mouse is the
