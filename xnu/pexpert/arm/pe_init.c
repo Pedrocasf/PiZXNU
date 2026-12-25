@@ -46,6 +46,8 @@
 
 PE_state_t PE_state;
 
+extern void pe_arm_mbox_init(void);
+
 /* Defined by rtclock.c (the BCM2835 system timer is the timebase). */
 
 void
@@ -74,6 +76,7 @@ PE_init_platform(boolean_t vm_initialized, void *args)
 	}
 
 	if (!vm_initialized) {
+		pe_arm_mbox_init();
 		if (PE_state.deviceTreeHead != NULL)
 			DTInit(PE_state.deviceTreeHead);
 	}

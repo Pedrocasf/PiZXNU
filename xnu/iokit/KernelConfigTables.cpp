@@ -72,6 +72,20 @@ const char * gIOKernelConfigTables =
 "     'IONameMatch'     = 'sdhci';"
 "     'IOProbeScore'    = 1000:32;"
 "   }"
+"   ,"
+"   {"
+"     'IOClass'         = IOCoreSurfaceRoot;"
+"     'IOProviderClass' = IOResources;"
+"     'IOMatchCategory' = IOCoreSurfaceRoot;"
+"     'IOResourceMatch' = IOKit;"
+"   }"
+"   ,"
+"   {"
+"     'IOClass'         = AppleM2CLCD;"
+"     'IOProviderClass' = IOPlatformDevice;"
+"     'IONameMatch'     = 'display';"
+"     'IOProbeScore'    = 1000:32;"
+"   }"
 ")";
 
 

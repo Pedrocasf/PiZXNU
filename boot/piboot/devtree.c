@@ -250,6 +250,7 @@ uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t m
 	io_device(armio, "gpio", "bcm2835,gpio", BCM2835_GPIO_BASE, 0x1000, 49);
 	io_device(armio, "mailbox", "bcm2835,mbox", BCM2835_MBOX_BASE, 0x40, 65);
 	io_device(armio, "sdhci", "bcm2835,emmc", BCM2835_EMMC_BASE, 0x100, 62);
+	io_device(armio, "display", "bcm2835,hvs", BCM2835_HVS_BASE, 0x6000, -1);
 	io_device(armio, "usb-otg", "synopsys,dwc-otg", BCM2835_USB_BASE, 0x10000, 9);
 
 	out_ptr = buf;

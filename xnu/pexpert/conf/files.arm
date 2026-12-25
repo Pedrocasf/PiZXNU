@@ -4,6 +4,7 @@ OPTIONS/gprof			optional gprof
 
 pexpert/arm/pe_serial.c		standard
 pexpert/arm/pe_bcm2835.c	standard
+pexpert/arm/pe_mbox.c		standard
 pexpert/arm/pe_usbserial.c	standard
 pexpert/arm/pe_bootargs.c	standard
 pexpert/arm/pe_kprintf.c	standard

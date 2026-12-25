@@ -1,0 +1,772 @@
+/*
+ * PiZXNU: the Pi's display, as iOS expects to find one.
+ *
+ * iOS draws with its own window server and hands finished pictures to a
+ * service of class IOMobileFramebuffer: "from the next frame on, show surface
+ * 12 here and surface 15 there". The class was in a driver Apple never
+ * published; the calls here were worked out from what iOS sends. Our service
+ * is an AppleM2CLCD, the display of the iPod touch 2G, whose window server
+ * draws in software when there is no graphics chip.
+ *
+ * The picture ends up in a framebuffer that the GPU's firmware sets up and
+ * scales to the HDMI screen. Pictures are copied into it, so what a process
+ * draws later never shows by accident, and memory need not be contiguous.
+ *
+ * Distributed under the Apple Public Source License 2.0, like the rest of
+ * xnu.
+ */
+#include <IOKit/IOLib.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <kern/thread_call.h>
+
+#include "IOCoreSurface.h"
+
+extern "C" int pe_arm_mbox_call(uint32_t *msg, uint32_t len);
+
+/* The screen iOS sees; that of the device its files are for. */
+#define SCREEN_WIDTH		320u
+#define SCREEN_HEIGHT		480u
+#define SCREEN_DPI		163u
+#define SCREEN_LAYERS		3
+#define FRAMES_PER_SECOND	60u
+
+/* Property mailbox tags. */
+#define TAG_ALLOCATE		0x00040001u
+#define TAG_GET_PHYSICAL	0x00040003u
+#define TAG_GET_PITCH		0x00040008u
+#define TAG_SET_PHYSICAL	0x00048003u
+#define TAG_SET_VIRTUAL		0x00048004u
+#define TAG_SET_DEPTH		0x00048005u
+#define TAG_SET_ORDER		0x00048006u
+#define TAG_SET_OFFSET		0x00048009u
+#define TAG_ANSWERED		0x80000000u
+#define ORDER_BGR		0u		/* blue in the lowest byte */
+#define GPU_BUS_MASK		0x3FFFFFFFu
+
+/* The structure of a "swap": what to change on the next frame. */
+struct FramebufferRect {
+	int32_t			x, y, width, height;
+};
+
+struct FramebufferSwap {
+	uint32_t		id;
+	uint32_t		surface[SCREEN_LAYERS];
+	FramebufferRect		source[SCREEN_LAYERS];
+	FramebufferRect		dest[SCREEN_LAYERS];
+	uint32_t		changed;	/* bit n: layer n */
+	uint32_t		changed2, reserved, flags;
+	uint32_t		transform[SCREEN_LAYERS];
+};
+typedef char swap_size_check[sizeof(FramebufferSwap) == 140 ? 1 : -1];
+
+struct DisplayLayer {
+	IOCoreSurface		*surface;
+	FramebufferRect		source, dest;
+};
+
+class IOMobileFramebufferUserClient;
+
+class IOMobileFramebuffer : public IOService {
+	OSDeclareAbstractStructors(IOMobileFramebuffer)
+};
+
+OSDefineMetaClassAndAbstractStructors(IOMobileFramebuffer, IOService)
+
+class AppleM2CLCD : public IOMobileFramebuffer {
+	OSDeclareDefaultStructors(AppleM2CLCD)
+
+public:
+	virtual bool		start(IOService *provider);
+	virtual void		free(void);
+	virtual IOReturn	newUserClient(task_t task, void *security_id,
+				    UInt32 type, IOUserClient **handler);
+
+	uint32_t		defaultSurface(void);
+	uint32_t		beginSwap(void);
+	IOReturn		endSwap(const FramebufferSwap *swap);
+	IOReturn		showSurface(uint32_t layer, uint32_t surface);
+	void			setPower(bool on);
+	void			addClient(IOMobileFramebufferUserClient *client);
+	void			removeClient(IOMobileFramebufferUserClient *client);
+	void			startTicking(void);
+
+private:
+	IOLock			*fLock;		/* layers and framebuffer */
+	IOLock			*fClientLock;	/* clients and ticking */
+	IOMemoryMap		*fMap;
+	uint8_t			*fPixels;	/* the screen's top left */
+	uint32_t		fPitch;
+	uint32_t		*fRow;		/* one row being put together */
+	DisplayLayer		fLayers[SCREEN_LAYERS];
+	IOCoreSurface		*fDefault;
+	uint32_t		fSwapID;
+	uint32_t		fTransforms;	/* kinds already warned about */
+	bool			fOn;
+
+	IOMobileFramebufferUserClient *fClients;
+	thread_call_t		fTick;
+	uint64_t		fFrame;		/* length, in clock units */
+	uint64_t		fNext;
+	bool			fTicking;
+
+	bool			openFramebuffer(void);
+	bool			setLayer(uint32_t layer, uint32_t surface,
+				    const FramebufferRect *source,
+				    const FramebufferRect *dest);
+	void			draw(void);
+	void			drawLayerRow(const DisplayLayer *l, uint32_t y,
+				    bool blend);
+	static void		tick(thread_call_param_t self, thread_call_param_t);
+	void			frame(void);
+};
+
+/* ---- One process's connection ---- */
+
+enum {
+	kFramebufferSwapSurface = 1, kFramebufferWaitSurface,
+	kFramebufferGetLayerDefaultSurface, kFramebufferSwapBegin,
+	kFramebufferSwapEnd, kFramebufferSwapWait, kFramebufferGetID,
+	kFramebufferGetDisplaySize, kFramebufferSetVSync,
+	kFramebufferRequestPowerChange = 12,
+	kFramebufferIsMainDisplay = 18,
+	kFramebufferGetDotPitch = 28,
+	kFramebufferGetDisplayArea = 29,
+};
+
+class IOMobileFramebufferUserClient : public IOUserClient {
+	OSDeclareDefaultStructors(IOMobileFramebufferUserClient)
+
+public:
+	IOMobileFramebufferUserClient *fNext;	/* the display's list */
+
+	virtual bool		start(IOService *provider);
+	virtual void		stop(IOService *provider);
+	virtual IOReturn	clientClose(void);
+	virtual void		free(void);
+	virtual IOReturn	registerNotificationPort(mach_port_t port,
+				    UInt32 type, io_user_reference_t refcon);
+	virtual IOReturn	externalMethod(uint32_t selector,
+				    IOExternalMethodArguments *args,
+				    IOExternalMethodDispatch *dispatch,
+				    OSObject *target, void *reference);
+
+	/* Tells the process a frame began. False if it does not want to know. */
+	bool			frame(uint64_t now, uint64_t length);
+
+private:
+	AppleM2CLCD		*fDisplay;
+	IOLock			*fLock;
+	mach_port_t		fPort;
+	uint32_t		fCallback, fRefcon;
+	uint32_t		fRefused;	/* calls already warned about */
+};
+
+OSDefineMetaClassAndStructors(IOMobileFramebufferUserClient, IOUserClient)
+#define super IOUserClient
+
+bool
+IOMobileFramebufferUserClient::start(IOService *provider)
+{
+	fDisplay = OSDynamicCast(AppleM2CLCD, provider);
+	fLock = IOLockAlloc();
+	if (fDisplay == NULL || fLock == NULL || !super::start(provider))
+		return false;
+	fDisplay->addClient(this);
+	return true;
+}
+
+void
+IOMobileFramebufferUserClient::stop(IOService *provider)
+{
+	if (fDisplay != NULL)
+		fDisplay->removeClient(this);
+	super::stop(provider);
+}
+
+IOReturn
+IOMobileFramebufferUserClient::clientClose(void)
+{
+	fDisplay->removeClient(this);
+	terminate();
+	return kIOReturnSuccess;
+}
+
+void
+IOMobileFramebufferUserClient::free(void)
+{
+	if (fPort != MACH_PORT_NULL)
+		releaseNotificationPort(fPort);
+	if (fLock != NULL)
+		IOLockFree(fLock);
+	super::free();
+}
+
+/* Type 0 is for frames, 1 for a cable plugged in, 2 for a checksum. */
+IOReturn
+IOMobileFramebufferUserClient::registerNotificationPort(mach_port_t port,
+    UInt32 type, io_user_reference_t refcon)
+{
+	mach_port_t old = port;
+
+	(void)refcon;
+	if (port == (mach_port_t)MACH_PORT_DEAD)
+		return kIOReturnBadArgument;
+	if (type == 0) {
+		IOLockLock(fLock);
+		old = fPort;
+		fPort = port;
+		IOLockUnlock(fLock);
+	}
+	if (old != MACH_PORT_NULL)
+		releaseNotificationPort(old);
+	return kIOReturnSuccess;
+}
+
+bool
+IOMobileFramebufferUserClient::frame(uint64_t now, uint64_t length)
+{
+	OSAsyncReference reference;
+	uint32_t args[6];
+	bool wanted;
+
+	bzero(reference, sizeof(reference));	/* its flags are kept */
+
+	IOLockLock(fLock);
+	wanted = fPort != MACH_PORT_NULL && fCallback != 0;
+	if (wanted) {
+		/* Three 64-bit numbers. iOS adds the last two: next frame. */
+		args[0] = args[2] = (uint32_t)now;
+		args[1] = args[3] = (uint32_t)(now >> 32);
+		args[4] = (uint32_t)length;
+		args[5] = (uint32_t)(length >> 32);
+		setAsyncReference(reference, fPort,
+		    (void *)(uintptr_t)fCallback, (void *)(uintptr_t)fRefcon);
+		sendAsyncResult(reference, kIOReturnSuccess, (void **)args, 6);
+	}
+	IOLockUnlock(fLock);
+	return wanted;
+}
+
+IOReturn
+IOMobileFramebufferUserClient::externalMethod(uint32_t selector,
+    IOExternalMethodArguments *args, IOExternalMethodDispatch *dispatch,
+    OSObject *target, void *reference)
+{
+	const uint64_t *in = args->scalarInput;
+	uint64_t *out = args->scalarOutput;
+	uint32_t nin = args->scalarInputCount, nout = args->scalarOutputCount;
+
+	(void)dispatch;
+	(void)target;
+	(void)reference;
+	switch (selector) {
+	case kFramebufferSwapSurface:
+		if (nin < 2)
+			return kIOReturnBadArgument;
+		return fDisplay->showSurface((uint32_t)in[1], (uint32_t)in[0]);
+	case kFramebufferWaitSurface:
+	case kFramebufferSwapWait:
+		return kIOReturnSuccess;	/* a swap is over when it returns */
+	case kFramebufferGetLayerDefaultSurface:
+		if (nout < 1)
+			return kIOReturnBadArgument;
+		out[0] = nin < 1 || in[0] == 0 ? fDisplay->defaultSurface() : 0;
+		return kIOReturnSuccess;
+	case kFramebufferSwapBegin:
+		if (nout < 1)
+			return kIOReturnBadArgument;
+		out[0] = fDisplay->beginSwap();
+		return kIOReturnSuccess;
+	case kFramebufferSwapEnd:
+		if (args->structureInput == NULL ||
+		    args->structureInputSize < sizeof(FramebufferSwap))
+			return kIOReturnBadArgument;
+		return fDisplay->endSwap(
+		    (const FramebufferSwap *)args->structureInput);
+	case kFramebufferGetID:
+		if (nout < 1)
+			return kIOReturnBadArgument;
+		out[0] = 0;
+		return kIOReturnSuccess;
+	case kFramebufferGetDisplaySize:
+		if (nout < 2)
+			return kIOReturnBadArgument;
+		out[0] = SCREEN_WIDTH;
+		out[1] = SCREEN_HEIGHT;
+		return kIOReturnSuccess;
+	case kFramebufferSetVSync:
+		if (nin < 2)
+			return kIOReturnBadArgument;
+		IOLockLock(fLock);
+		fCallback = (uint32_t)in[0];
+		fRefcon = (uint32_t)in[1];
+		IOLockUnlock(fLock);
+		if (in[0] != 0)
+			fDisplay->startTicking();
+		return kIOReturnSuccess;
+	case kFramebufferRequestPowerChange:
+		if (nin < 1)
+			return kIOReturnBadArgument;
+		fDisplay->setPower(in[0] != 0);
+		return kIOReturnSuccess;
+	case kFramebufferIsMainDisplay:
+		if (nout < 1)
+			return kIOReturnBadArgument;
+		out[0] = 1;
+		return kIOReturnSuccess;
+	case kFramebufferGetDotPitch:
+		if (nout < 1)
+			return kIOReturnBadArgument;
+		out[0] = SCREEN_DPI;
+		return kIOReturnSuccess;
+	case kFramebufferGetDisplayArea: {
+		float *area = (float *)args->structureOutput;
+		if (area == NULL || args->structureOutputSize < 8)
+			return kIOReturnBadArgument;
+		/* 320x480 at 163 dots per inch, in millimetres. */
+		area[0] = 49.9f;
+		area[1] = 74.8f;
+		args->structureOutputSize = 8;
+		return kIOReturnSuccess;
+	}
+	default:
+		/* Settings of a panel or a TV cable we do not have. */
+		if (nout == 0 && args->structureOutputSize == 0)
+			return kIOReturnSuccess;
+		if (selector < 32 && !(fRefused & (1u << selector))) {
+			fRefused |= 1u << selector;
+			IOLog("AppleM2CLCD: call %u is not supported\n", selector);
+		}
+		return kIOReturnUnsupported;
+	}
+}
+
+/* ---- The display ---- */
+
+#undef super
+#define super IOMobileFramebuffer
+OSDefineMetaClassAndStructors(AppleM2CLCD, IOMobileFramebuffer)
+
+/*
+ * Asks the firmware for a framebuffer. It has the shape of the connected
+ * screen, so that pixels stay square, and ours is in the middle of it.
+ */
+bool
+AppleM2CLCD::openFramebuffer(void)
+{
+	uint32_t query[] = { 0, 0, TAG_GET_PHYSICAL, 8, 0, 0, 0, 0 };
+	uint32_t width = SCREEN_WIDTH, height = SCREEN_HEIGHT;
+	uint32_t base, size, x, y;
+	IOMemoryDescriptor *md;
+
+	if (pe_arm_mbox_call(query, sizeof(query)) == 0 &&
+	    (query[4] & TAG_ANSWERED) && query[5] >= 64 && query[6] >= 64 &&
+	    query[5] <= 8192 && query[6] <= 8192) {
+		if (query[5] * SCREEN_HEIGHT >= query[6] * SCREEN_WIDTH)
+			width = (SCREEN_HEIGHT * query[5] / query[6] + 1) & ~1u;
+		else
+			height = (SCREEN_WIDTH * query[6] / query[5] + 1) & ~1u;
+	}
+
+	uint32_t msg[] = {
+		0, 0,
+		TAG_SET_PHYSICAL, 8, 0, width, height,		/*  2 */
+		TAG_SET_VIRTUAL, 8, 0, width, height,		/*  7 */
+		TAG_SET_OFFSET, 8, 0, 0, 0,			/* 12 */
+		TAG_SET_DEPTH, 4, 0, 32,			/* 17 */
+		TAG_SET_ORDER, 4, 0, ORDER_BGR,			/* 21 */
+		TAG_ALLOCATE, 8, 0, 4096, 0,			/* 25 */
+		TAG_GET_PITCH, 4, 0, 0,				/* 30 */
+		0,
+	};
+	if (pe_arm_mbox_call(msg, sizeof(msg)) != 0) {
+		IOLog("AppleM2CLCD: the firmware gave no framebuffer\n");
+		return false;
+	}
+	width = msg[5];
+	height = msg[6];
+	base = msg[28] & GPU_BUS_MASK;
+	size = msg[29];
+	fPitch = msg[33];
+	if (base == 0 || width < SCREEN_WIDTH || height < SCREEN_HEIGHT ||
+	    width > 8192 || height > 8192 || msg[20] != 32 ||
+	    fPitch < width * 4 || size < fPitch * height) {
+		IOLog("AppleM2CLCD: unusable framebuffer: %ux%u, %u bits, "
+		    "%u bytes per row, %u bytes at 0x%x\n", width, height,
+		    msg[20], fPitch, size, base);
+		return false;
+	}
+	md = IOMemoryDescriptor::withPhysicalAddress(base, size,
+	    kIODirectionInOut);
+	if (md == NULL)
+		return false;
+	fMap = md->map(kIOMapWriteCombineCache);
+	md->release();
+	if (fMap == NULL)
+		return false;
+
+	uint8_t *all = (uint8_t *)(uintptr_t)fMap->getAddress();
+	bzero(all, fPitch * height);
+	x = (width - SCREEN_WIDTH) / 2;
+	y = (height - SCREEN_HEIGHT) / 2;
+	fPixels = all + y * fPitch + x * 4;
+	IOLog("AppleM2CLCD: %ux%u in a framebuffer of %ux%u at 0x%x\n",
+	    SCREEN_WIDTH, SCREEN_HEIGHT, width, height, base);
+	return true;
+}
+
+bool
+AppleM2CLCD::start(IOService *provider)
+{
+	OSDictionary *dict;
+	AbsoluteTime frame;
+
+	if (!super::start(provider))
+		return false;
+	fLock = IOLockAlloc();
+	fClientLock = IOLockAlloc();
+	fRow = IONew(uint32_t, SCREEN_WIDTH);
+	fTick = thread_call_allocate(tick, this);
+	if (fLock == NULL || fClientLock == NULL || fRow == NULL ||
+	    fTick == NULL || !openFramebuffer())
+		return false;
+	clock_interval_to_absolutetime_interval(1000000 / FRAMES_PER_SECOND,
+	    kMicrosecondScale, &frame);
+	fFrame = AbsoluteTime_to_scalar(&frame);
+	fOn = true;
+
+	/* The window server's first picture goes here. */
+	dict = OSDictionary::withCapacity(4);
+	if (dict == NULL)
+		return false;
+	static const struct { const char *key; uint32_t value; } shape[] = {
+		{ "IOSurfaceWidth", SCREEN_WIDTH },
+		{ "IOSurfaceHeight", SCREEN_HEIGHT },
+		{ "IOSurfacePixelFormat", SURFACE_FORMAT_BGRA },
+		{ "IOSurfaceBytesPerElement", 4 },
+	};
+	for (uint32_t i = 0; i < sizeof(shape) / sizeof(shape[0]); i++) {
+		OSNumber *n = OSNumber::withNumber(shape[i].value, 32);
+		if (n != NULL) {
+			dict->setObject(shape[i].key, n);
+			n->release();
+		}
+	}
+	fDefault = IOCoreSurface::create(dict);
+	dict->release();
+	if (fDefault == NULL)
+		return false;
+	registerService();
+	return true;
+}
+
+void
+AppleM2CLCD::free(void)
+{
+	for (uint32_t i = 0; i < SCREEN_LAYERS; i++) {
+		if (fLayers[i].surface != NULL)
+			fLayers[i].surface->drop();
+	}
+	if (fDefault != NULL)
+		fDefault->drop();
+	if (fTick != NULL)
+		thread_call_free(fTick);
+	if (fMap != NULL)
+		fMap->release();
+	if (fRow != NULL)
+		IODelete(fRow, uint32_t, SCREEN_WIDTH);
+	if (fClientLock != NULL)
+		IOLockFree(fClientLock);
+	if (fLock != NULL)
+		IOLockFree(fLock);
+	super::free();
+}
+
+IOReturn
+AppleM2CLCD::newUserClient(task_t task, void *security_id, UInt32 type,
+    IOUserClient **handler)
+{
+	IOMobileFramebufferUserClient *client =
+	    new IOMobileFramebufferUserClient;
+
+	if (client == NULL)
+		return kIOReturnNoMemory;
+	if (!client->initWithTask(task, security_id, type) ||
+	    !client->attach(this)) {
+		client->release();
+		return kIOReturnNoMemory;
+	}
+	if (!client->start(this)) {
+		client->detach(this);
+		client->release();
+		return kIOReturnError;
+	}
+	*handler = client;
+	return kIOReturnSuccess;
+}
+
+uint32_t
+AppleM2CLCD::defaultSurface(void)
+{
+	return fDefault->id;
+}
+
+uint32_t
+AppleM2CLCD::beginSwap(void)
+{
+	uint32_t id;
+
+	IOLockLock(fLock);
+	if (++fSwapID == 0)
+		fSwapID = 1;
+	id = fSwapID;
+	IOLockUnlock(fLock);
+	return id;
+}
+
+/* ---- Putting the picture together ---- */
+
+/*
+ * A layer is usable if its part of the surface is inside it, and small enough
+ * numbers keep the scaling below from overflowing.
+ */
+static bool
+usable(const IOCoreSurface *s, const FramebufferRect *from,
+    const FramebufferRect *to)
+{
+	uint32_t bytes = s->format == SURFACE_FORMAT_BGRA ? 4 : 2;
+
+	if (s->format != SURFACE_FORMAT_BGRA &&
+	    s->format != SURFACE_FORMAT_L565 && s->format != SURFACE_FORMAT_4444)
+		return false;
+	return s->plane_count == 0 && s->element_width == 1 &&
+	    s->element_height == 1 && s->bytes_per_element == bytes &&
+	    from->x >= 0 && from->y >= 0 && from->width > 0 &&
+	    from->height > 0 && from->x <= 8192 && from->y <= 8192 &&
+	    from->width <= 8192 && from->height <= 8192 &&
+	    (uint32_t)(from->x + from->width) <= s->width &&
+	    (uint32_t)(from->y + from->height) <= s->height &&
+	    to->x >= -8192 && to->x <= 8192 && to->y >= -8192 &&
+	    to->y <= 8192 && to->width > 0 && to->width <= 8192 &&
+	    to->height > 0 && to->height <= 8192;
+}
+
+/* Puts a surface on a layer, or takes it off (surface 0). */
+bool
+AppleM2CLCD::setLayer(uint32_t layer, uint32_t surface,
+    const FramebufferRect *source, const FramebufferRect *dest)
+{
+	DisplayLayer *l = &fLayers[layer];
+	IOCoreSurface *s = surface != 0 ? IOCoreSurface::lookup(surface) : NULL;
+	IOCoreSurface *old = l->surface;
+	bool ok = surface == 0 || s != NULL;
+
+	if (s != NULL && (!usable(s, source, dest) || s->pixels() == NULL)) {
+		s->drop();
+		s = NULL;
+		ok = false;
+	}
+	l->surface = s;
+	if (s != NULL) {
+		l->source = *source;
+		l->dest = *dest;
+	}
+	if (old != NULL)
+		old->drop();
+	return ok;
+}
+
+static inline uint32_t
+to_bgra(uint32_t format, const uint8_t *row, uint32_t x)
+{
+	uint32_t p, r, g, b;
+
+	if (format == SURFACE_FORMAT_BGRA)
+		return ((const uint32_t *)row)[x];
+	p = ((const uint16_t *)row)[x];
+	if (format == SURFACE_FORMAT_4444) {
+		p = (p & 0xF000) << 12 | (p & 0x0F00) << 8 | (p & 0x00F0) << 4 |
+		    (p & 0x000F);
+		return p * 0x11;
+	}
+	r = p >> 11;
+	g = (p >> 5) & 0x3F;
+	b = p & 0x1F;
+	return 0xFF000000u | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 |
+	    (b << 3 | b >> 2);
+}
+
+/* Over, with colours already multiplied by their alpha. */
+static inline uint32_t
+over(uint32_t top, uint32_t below)
+{
+	uint32_t a = top >> 24, k, rb, g;
+
+	if (a == 0xFF)
+		return top;
+	k = 256 - a - (a >> 7);
+	rb = ((below & 0x00FF00FF) * k >> 8) & 0x00FF00FF;
+	g = ((below & 0x0000FF00) * k >> 8) & 0x0000FF00;
+	return (top + rb + g) | 0xFF000000u;
+}
+
+void
+AppleM2CLCD::drawLayerRow(const DisplayLayer *l, uint32_t y, bool blend)
+{
+	const IOCoreSurface *s = l->surface;
+	int32_t dy = (int32_t)y - l->dest.y;
+	int32_t from = l->dest.x > 0 ? l->dest.x : 0;
+	int32_t to = l->dest.x + l->dest.width;
+	const uint8_t *row;
+	uint32_t step, at;
+
+	if (dy < 0 || dy >= l->dest.height)
+		return;
+	if (to > (int32_t)SCREEN_WIDTH)
+		to = SCREEN_WIDTH;
+	if (from >= to)
+		return;
+	row = l->surface->pixels() + s->offset + (l->source.y +
+	    dy * l->source.height / l->dest.height) * s->bytes_per_row;
+
+	if (l->source.width == l->dest.width && !blend &&
+	    s->format == SURFACE_FORMAT_BGRA) {
+		bcopy((const uint32_t *)row + l->source.x + from - l->dest.x,
+		    fRow + from, (to - from) * 4);
+		return;
+	}
+	step = ((uint32_t)l->source.width << 16) / l->dest.width;
+	at = step * (uint32_t)(from - l->dest.x);
+	for (int32_t x = from; x < to; x++, at += step) {
+		uint32_t p = to_bgra(s->format, row, l->source.x + (at >> 16));
+		fRow[x] = blend ? over(p, fRow[x]) : p;
+	}
+}
+
+void
+AppleM2CLCD::draw(void)
+{
+	for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
+		bzero(fRow, SCREEN_WIDTH * 4);
+		for (uint32_t i = 0; fOn && i < SCREEN_LAYERS; i++) {
+			if (fLayers[i].surface != NULL)
+				drawLayerRow(&fLayers[i], y, i != 0);
+		}
+		bcopy(fRow, fPixels + y * fPitch, SCREEN_WIDTH * 4);
+	}
+}
+
+IOReturn
+AppleM2CLCD::endSwap(const FramebufferSwap *swap)
+{
+	bool ok = true;
+	IOLockLock(fLock);
+	for (uint32_t i = 0; i < SCREEN_LAYERS; i++) {
+		if (!(swap->changed & (1u << i)))
+			continue;
+		if (!setLayer(i, swap->surface[i], &swap->source[i],
+		    &swap->dest[i]))
+			ok = false;
+		if (swap->surface[i] != 0 && swap->transform[i] != 0 &&
+		    !(fTransforms & (1u << (swap->transform[i] & 31)))) {
+			fTransforms |= 1u << (swap->transform[i] & 31);
+			IOLog("AppleM2CLCD: turning pictures (%u) is not "
+			    "supported\n", swap->transform[i]);
+		}
+	}
+	draw();
+	IOLockUnlock(fLock);
+	return ok ? kIOReturnSuccess : kIOReturnBadArgument;
+}
+
+IOReturn
+AppleM2CLCD::showSurface(uint32_t layer, uint32_t surface)
+{
+	FramebufferRect whole = { 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT };
+	bool ok;
+
+	if (layer >= SCREEN_LAYERS)
+		return kIOReturnBadArgument;
+	IOLockLock(fLock);
+	ok = setLayer(layer, surface, &whole, &whole);
+	draw();
+	IOLockUnlock(fLock);
+	return ok ? kIOReturnSuccess : kIOReturnBadArgument;
+}
+
+void
+AppleM2CLCD::setPower(bool on)
+{
+	IOLockLock(fLock);
+	if (fOn != on) {
+		fOn = on;
+		draw();
+	}
+	IOLockUnlock(fLock);
+}
+
+/* ---- Frames ---- */
+
+void
+AppleM2CLCD::addClient(IOMobileFramebufferUserClient *client)
+{
+	IOLockLock(fClientLock);
+	client->fNext = fClients;
+	fClients = client;
+	IOLockUnlock(fClientLock);
+}
+
+void
+AppleM2CLCD::removeClient(IOMobileFramebufferUserClient *client)
+{
+	IOMobileFramebufferUserClient **p;
+
+	IOLockLock(fClientLock);
+	for (p = &fClients; *p != NULL && *p != client; p = &(*p)->fNext)
+		;
+	if (*p != NULL)
+		*p = client->fNext;
+	IOLockUnlock(fClientLock);
+}
+
+/* The clock only runs while someone asks for it. */
+void
+AppleM2CLCD::startTicking(void)
+{
+	IOLockLock(fClientLock);
+	if (!fTicking) {
+		fTicking = true;
+		fNext = mach_absolute_time() + fFrame;
+		thread_call_enter_delayed(fTick, *(AbsoluteTime *)&fNext);
+	}
+	IOLockUnlock(fClientLock);
+}
+
+void
+AppleM2CLCD::tick(thread_call_param_t self, thread_call_param_t)
+{
+	((AppleM2CLCD *)self)->frame();
+}
+
+void
+AppleM2CLCD::frame(void)
+{
+	IOMobileFramebufferUserClient *c;
+	uint64_t now = mach_absolute_time();
+	bool wanted = false;
+
+	IOLockLock(fClientLock);
+	for (c = fClients; c != NULL; c = c->fNext)
+		wanted |= c->frame(now, fFrame);
+	fTicking = wanted;
+	if (wanted) {
+		fNext += fFrame;
+		if (fNext <= now)
+			fNext = now + fFrame;
+		thread_call_enter_delayed(fTick, *(AbsoluteTime *)&fNext);
+	}
+	IOLockUnlock(fClientLock);
+}

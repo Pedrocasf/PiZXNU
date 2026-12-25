@@ -177,7 +177,11 @@ __asm__(
 #define SYS_psynch_cvwait 305
 #define SYS_semwait_signal 334
 
+#define SYS_pid_hibernate 434
+#define SYS_pid_shutdown_sockets 435
+
 #define ENOENT		2
+#define ESRCH		3
 #define EBADF		9
 #define EFAULT		14
 #define ETIMEDOUT	60
@@ -811,6 +815,262 @@ test_mach(void)
 	}
 }
 
+/*
+ * The display and the picture memory, through the calls iOS makes. Mach
+ * messages are put together by hand: these are what libSystem and IOKit send.
+ */
+#define MSG_COMPLEX	0x80000000u
+#define MSG_BITS	(19 | 21 << 8)		/* copy send, make send-once */
+#define PORT_COPY_SEND	(19u << 16)		/* disposition of a port */
+
+static u32	reply_port;
+static u32	big_msg[1200], big_reply[1200];	/* over 4096 bytes each */
+
+/* Sends big_msg (words long) to port; the answer comes in big_reply. */
+static int
+rpc(u32 port, u32 id, u32 words, int complex)
+{
+	big_msg[0] = MSG_BITS | (complex ? MSG_COMPLEX : 0);
+	big_msg[1] = words * 4;
+	big_msg[2] = port;
+	big_msg[3] = reply_port;
+	big_msg[4] = 0;
+	big_msg[5] = id;
+	call((u32)-32, (u32)big_msg, 1 | 2, words * 4, sizeof(big_reply),
+	    reply_port, 0, 0, (u32)big_reply, 0, 0);
+	return last.r0 == 0 && big_reply[5] == id + 100;
+}
+
+/* The port in an answer, or 0 if it carries an error instead. */
+static u32
+rpc_port(void)
+{
+	return (big_reply[0] & MSG_COMPLEX) ? big_reply[7] : 0;
+}
+
+/* Data's type, as MIG wants it: little-endian, ASCII, IEEE. */
+static void
+put_ndr(u32 at)
+{
+	big_msg[at] = 0;
+	big_msg[at + 1] = 1;
+}
+
+static u32
+put_string(u32 *to, const char *s)
+{
+	char *c = (char *)to;
+	u32 n = 0;
+
+	do
+		c[n] = s[n];
+	while (s[n++]);
+	return n;
+}
+
+/* A connection to the first service the matching dictionary fits. */
+static u32
+open_service(u32 master, u32 task, const char *matching)
+{
+	u32 service = 0, tries, n;
+
+	/* Drivers may still be starting. */
+	for (tries = 0; tries < 50 && service == 0; tries++) {
+		put_ndr(6);
+		big_msg[8] = 0;
+		n = put_string(&big_msg[10], matching);
+		big_msg[9] = n;
+		if (rpc(master, 2804, 10 + (n + 3) / 4, 0) && rpc_port() != 0 &&
+		    rpc(rpc_port(), 2802, 6, 0))
+			service = rpc_port();
+		if (service == 0) {
+			u64 t = now() + 100000;
+			call2((u32)-90, (u32)t, (u32)(t >> 32));
+		}
+	}
+	if (service == 0)
+		return 0;
+	big_msg[6] = 2;				/* descriptors */
+	big_msg[7] = task;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	big_msg[10] = 0;			/* no properties */
+	big_msg[11] = 0;
+	big_msg[12] = 1u << 24;			/* out-of-line memory */
+	put_ndr(13);
+	big_msg[15] = 0;			/* type */
+	put_ndr(16);
+	big_msg[18] = 0;
+	return rpc(service, 2862, 19, 1) ? rpc_port() : 0;
+}
+
+/*
+ * IOConnectCallMethod. The numbers in are 32-bit here, those out are left in
+ * big_reply; returns where the structure is, or 0 for an error.
+ */
+static u32 *
+method(u32 connection, u32 selector, const u32 *in, u32 nin,
+    const void *structure, u32 size, u32 nout, u32 out_size)
+{
+	const char *from = structure;
+	u32 i, at = 6;
+	char *to;
+
+	put_ndr(at);
+	big_msg[at + 2] = selector;
+	big_msg[at + 3] = nin;
+	at += 4;
+	for (i = 0; i < nin; i++) {
+		big_msg[at++] = in[i];
+		big_msg[at++] = 0;
+	}
+	big_msg[at++] = size;
+	to = (char *)&big_msg[at];
+	for (i = 0; i < size; i++)
+		to[i] = from[i];
+	at += (size + 3) / 4;
+	big_msg[at++] = 0;
+	big_msg[at++] = 0;
+	big_msg[at++] = nout;
+	big_msg[at++] = out_size;
+	big_msg[at++] = 0;
+	big_msg[at++] = 0;
+	if (!rpc(connection, 2865, at, 0) || big_reply[8] != 0 ||
+	    big_reply[9] != nout)
+		return 0;
+	return &big_reply[10 + nout * 2 + 1];
+}
+
+static const char picture[] =
+    "<dict><key>IOSurfaceWidth</key><integer>320</integer>"
+    "<key>IOSurfaceHeight</key><integer>480</integer>"
+    "<key>IOSurfaceBytesPerRow</key><integer>1280</integer>"
+    "<key>IOSurfacePixelFormat</key><integer>1111970369</integer></dict>";
+
+/* Red, green, blue and white from dark to bright, in a white frame. */
+static void
+draw_pattern(volatile u32 *pixels)
+{
+	static const u32 colour[4] = { 0x010000, 0x000100, 0x000001, 0x010101 };
+	u32 x, y;
+
+	for (y = 0; y < 480; y++) {
+		for (x = 0; x < 320; x++) {
+			int edge = x < 2 || x > 317 || y < 2 || y > 477;
+			pixels[y * 320 + x] = 0xff000000u |
+			    (edge ? 0xffffff : colour[y / 120] * (x * 4 / 5));
+		}
+	}
+}
+
+static void
+test_display(void)
+{
+	static struct {
+		u32 id, surface[3], source[3][4], dest[3][4], mask, more[3],
+		    turn[3];
+	} swap;
+	static struct { u32 word[40]; } frame;
+	u32 host, task, master = 0, display, root, *out, id = 0, in[3], port;
+	volatile u32 *pixels = 0;
+
+	call0((u32)-26);
+	reply_port = last.r0;
+	call0((u32)-29);
+	host = last.r0;
+	call0((u32)-28);
+	task = last.r0;
+
+	/* No parent entry: the kernel has no port to give back. */
+	big_msg[6] = 1;
+	big_msg[7] = 0;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	put_ndr(10);
+	big_msg[12] = 4096;
+	big_msg[13] = 0;
+	big_msg[14] = (u32)&shared_word & ~4095u;
+	big_msg[15] = 0;
+	big_msg[16] = 1;
+	check(rpc(task, 4817, 17, 1) && rpc_port() != 0,
+	    "memory entry without a parent");
+
+	check(call1(SYS_pid_hibernate, -1) == 0, "pid_hibernate");
+	check(call2(SYS_pid_shutdown_sockets, 99999, 2) == ESRCH,
+	    "pid_shutdown_sockets of nobody");
+
+	if (rpc(host, 205, 6, 0))		/* host_get_io_master */
+		master = rpc_port();
+	check(master != 0, "IOKit's master port");
+	display = open_service(master, task, "<dict><key>IOProviderClass</key>"
+	    "<string>IOMobileFramebuffer</string></dict>");
+	check(display != 0, "a display");
+	root = open_service(master, task, "<dict><key>IONameMatch</key>"
+	    "<string>IOCoreSurfaceRoot</string></dict>");
+	check(root != 0, "picture memory");
+	if (display == 0 || root == 0)
+		return;
+	out = method(display, 8, 0, 0, 0, 0, 2, 0);
+	check(out != 0 && big_reply[10] == 320 && big_reply[12] == 480,
+	    "the display's size");
+
+	out = method(root, 0, 0, 0, picture, sizeof(picture), 0, 0x4bc);
+	if (out != 0) {
+		pixels = (volatile u32 *)out[0];
+		id = out[1];
+	}
+	check(id != 0 && pixels != 0 && out[3] == 320 && out[4] == 480 &&
+	    out[5] == 1280 && (out[11] & 0xffff) == 4, "a picture of 320x480");
+	if (pixels == 0)
+		return;
+	draw_pattern(pixels);
+	in[0] = id;
+	in[1] = 0;
+	out = method(root, 6, in, 1, 0, 0, 0, 0x4bc);
+	check(out != 0 && out[0] == (u32)pixels && out[1] == id,
+	    "the same picture by number");
+	in[0] = 0x7fffffff;
+	check(method(root, 6, in, 1, 0, 0, 0, 0x4bc) == 0,
+	    "no picture by a wrong number");
+
+	/* The display tells when a frame begins. */
+	call0((u32)-26);
+	port = last.r0;
+	big_msg[6] = 1;
+	big_msg[7] = port;
+	big_msg[8] = 0;
+	big_msg[9] = 20u << 16;			/* make send */
+	put_ndr(10);
+	big_msg[12] = 0;			/* type */
+	big_msg[13] = 0;
+	check(rpc(display, 2818, 14, 1) && big_reply[8] == 0,
+	    "a port for frames");
+	in[0] = 0x1234;
+	in[1] = 0x5678;
+	out = method(display, 9, in, 2, 0, 0, 0, 0);
+	call((u32)-31, (u32)&frame, 2 | 0x100, 0, sizeof(frame), port, 500, 0,
+	    0, 0, 0);
+	check(out != 0 && last.r0 == 0 && frame.word[5] == 53, "a frame begins");
+	in[0] = in[1] = 0;
+	check(method(display, 9, in, 2, 0, 0, 0, 0) != 0, "no more frames");
+
+	out = method(display, 4, 0, 0, 0, 0, 1, 0);
+	swap.id = out != 0 ? big_reply[10] : 0;
+	swap.surface[0] = id;
+	swap.source[0][2] = swap.dest[0][2] = 320;
+	swap.source[0][3] = swap.dest[0][3] = 480;
+	swap.mask = 7;
+	check(out != 0 && method(display, 5, 0, 0, &swap, sizeof(swap), 0, 0) != 0,
+	    "show the picture");
+	swap.mask = 2;				/* outside of the picture */
+	swap.surface[1] = id;
+	swap.source[1][1] = 1;
+	swap.source[1][2] = swap.dest[1][2] = 320;
+	swap.source[1][3] = swap.dest[1][3] = 480;
+	check(method(display, 5, 0, 0, &swap, sizeof(swap), 0, 0) == 0,
+	    "nothing outside of a picture");
+}
+
 static int
 same(const char *a, const char *b)
 {
@@ -838,6 +1098,7 @@ main(u32 *sp)
 	test_bsd();
 	test_vfork();
 	test_mach();
+	test_display();
 	test_commpage();
 	test_vfp();
 	test_signals();

@@ -49,6 +49,7 @@
 extern "C" ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 extern "C" void arm_dcache_clean_range(uint32_t va, uint32_t len);
 extern "C" void arm_dcache_inval_range(uint32_t va, uint32_t len);
+extern "C" int pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 extern "C" uint32_t pe_arm_now_us(void);
 extern "C" void pe_arm_delay_us(uint32_t us);
 extern "C" int devfs_is_ready(void);
@@ -56,7 +57,6 @@ extern "C" int devfs_is_ready(void);
 /* BCM2835 system timer (USB serial console uses the same microsecond clock). */
 #define SDHCI_IO_VIRT			(0xF0000000u)	/* start.s early I/O window */
 #define SDHCI_EMMC_VIRT			(SDHCI_IO_VIRT + (BCM2835_EMMC_BASE - BCM2835_PERIPH_BASE))
-#define SDHCI_MBOX_VIRT			(SDHCI_IO_VIRT + (BCM2835_MBOX_BASE - BCM2835_PERIPH_BASE))
 
 /* SDHCI register offsets. */
 #define SDHCI_DMA_ADDRESS		0x00
@@ -164,15 +164,6 @@ extern "C" int devfs_is_ready(void);
 #define MBR_TYPE_GPT_PROTECTIVE		0xEE
 
 /* Property mailbox. */
-#define MBOX_READ			0x00
-#define MBOX_STATUS			0x18
-#define MBOX_WRITE			0x20
-#define MBOX1_STATUS			0x38
-#define MBOX_FULL			0x80000000u
-#define MBOX_EMPTY			0x40000000u
-#define MBOX_PROP_CHANNEL		8
-#define MBOX_GPU_BUS_OFFSET		0x40000000u
-
 #define MBOX_TAG_SET_POWER_STATE	0x00028001u
 #define MBOX_TAG_GET_CLOCK_RATE		0x00030002u
 #define MBOX_POWER_DEVICE_SDHCI		0
@@ -357,18 +348,12 @@ struct BCM2835MboxMsg {
 	uint32_t end_tag;
 };
 
-static struct BCM2835MboxMsg gMboxMsg __attribute__((aligned(4096)));
+static struct BCM2835MboxMsg gMboxMsg;
 
 static inline volatile uint32_t *
 sdhciReg(uint32_t off)
 {
 	return (volatile uint32_t *)(uintptr_t)(SDHCI_EMMC_VIRT + (off & ~3u));
-}
-
-static inline volatile uint32_t *
-mboxReg(uint32_t off)
-{
-	return (volatile uint32_t *)(uintptr_t)(SDHCI_MBOX_VIRT + off);
 }
 
 static inline void
@@ -577,13 +562,6 @@ bool
 BCM2835SDHCI::mboxCall(uint32_t tag, uint32_t val_len, uint32_t data0,
 		       uint32_t data1)
 {
-	volatile uint32_t *mbox = mboxReg(0);
-	uint32_t start;
-	ppnum_t pn;
-	uint32_t phys;
-	uint32_t bus;
-	uint32_t val;
-
 	gMboxMsg.buf_size = sizeof(gMboxMsg);
 	gMboxMsg.code = 0;
 	gMboxMsg.tag = tag;
@@ -593,52 +571,8 @@ BCM2835SDHCI::mboxCall(uint32_t tag, uint32_t val_len, uint32_t data0,
 	gMboxMsg.data1 = data1;
 	gMboxMsg.end_tag = 0;
 
-	arm_dcache_clean_range((uint32_t)(uintptr_t)&gMboxMsg,
-	    sizeof(gMboxMsg));
-
-	pn = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)&gMboxMsg);
-	if (pn == 0)
-		return false;
-	phys = ((uint32_t)pn << 12) |
-	    ((uintptr_t)&gMboxMsg & 0xFFFu);
-	bus = MBOX_GPU_BUS_OFFSET | phys;
-
-	start = nowUs();
-
-	/* Drain any stale response. */
-	while ((mbox[MBOX_STATUS / 4] & MBOX_EMPTY) == 0) {
-		val = mbox[MBOX_READ / 4];
-		(void)val;
-		if ((uint32_t)(nowUs() - start) >= 100000)
-			return false;
-	}
-
-	/* Wait for room in mailbox 1. */
-	while (mbox[MBOX1_STATUS / 4] & MBOX_FULL) {
-		if ((uint32_t)(nowUs() - start) >= 100000)
-			return false;
-	}
-
-	mbox[MBOX_WRITE / 4] = bus | MBOX_PROP_CHANNEL;
-	sdhciBarrier();
-
-	/* Wait for the VC response. */
-	while (mbox[MBOX_STATUS / 4] & MBOX_EMPTY) {
-		if ((uint32_t)(nowUs() - start) >= 100000)
-			return false;
-	}
-
-	val = mbox[MBOX_READ / 4];
-	if ((val & 0xFu) != MBOX_PROP_CHANNEL || (val & ~0xFu) != bus)
-		return false;
-
-	arm_dcache_inval_range((uint32_t)(uintptr_t)&gMboxMsg,
-	    sizeof(gMboxMsg));
-
-	if (gMboxMsg.code != 0x80000000u || !(gMboxMsg.val_len & 0x80000000u))
-		return false;
-
-	return true;
+	return pe_arm_mbox_call((uint32_t *)&gMboxMsg, sizeof(gMboxMsg)) == 0 &&
+	    (gMboxMsg.val_len & 0x80000000u) != 0;
 }
 
 bool

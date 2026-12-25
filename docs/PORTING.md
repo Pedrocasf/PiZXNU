@@ -345,9 +345,12 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 66 checks of
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 81 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP,
-   signal handlers and the commpage. All 66 passed on a real Pi Zero v1.3 the same day.
+   signal handlers, the commpage and the display. All 81 passed on a real Pi
+   Zero v1.3 the same day. The test leaves a pattern on the screen: red,
+   green, blue and white bars, dark on the left, in a white frame. In QEMU
+   every pixel of it is compared.
    - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
      (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
      and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
@@ -695,15 +698,34 @@ when phase 5 starts.
      ("SC! ... stack"), and "SX" lines tell how each process ended.
      `IOS_SD_WRITE=1` keeps what iOS writes, such as its crash reports; use it
      on a copy of the image.
-   - Known gaps: SpringBoard stops with "No window server display found" and
-     is restarted, because there is no display driver. It looks for an
-     IOMobileFramebuffer service (`AppleCLCD`) and `IOCoreSurfaceRoot`.
-     `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some `sysctl` and
-     `proc_info` requests return `ENOTSUP`.
+   - SpringBoard runs and shows its activation screen ("connect to iTunes")
+     about 70 s after the start in QEMU; `IOS_SCREEN="50 74" boot/qemu-ios.sh`
+     saves the screen at those times.
+   - iOS has two system calls 1504.15.3 lacks, `pid_hibernate` (434) and
+     `pid_shutdown_sockets` (435). All others it calls have a number here.
+   - Our MIG gives back every port argument without looking whether there is
+     one, so `ipc_port_release_send()` does.
+   - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
+     `sysctl` and `proc_info` requests return `ENOTSUP`. There is no touch
+     input, so nobody can use what is on the screen.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
-   primary MBR partition support; SDHOST, USB (DWC OTG), framebuffer through
-   the mailbox, and input remain.
-   iOS's own drivers (IOMobileFramebuffer, multitouch, and so on) need
+   primary MBR partition support; SDHOST, USB (DWC OTG) and input remain.
+   - **Display** (`iokit/Drivers/graphics/drvBCM2835Display`). iOS draws with
+     its own window server, in software if there is no graphics chip, and
+     needs two services from the kernel. `IOCoreSurfaceRoot` hands out
+     pictures (IOSurface): numbered memory that several processes and the
+     display share. `AppleM2CLCD`, an IOMobileFramebuffer, shows them and
+     tells when a frame begins. Apple published neither; selectors and
+     structures were worked out from the calls iOS makes.
+   - `AppleM2CLCD` and not `AppleH1CLCD` or `AppleCLCD`: that is the display
+     whose window server falls back to drawing in software.
+   - iOS sees 320x480. The firmware's framebuffer has the shape of the
+     connected screen, with ours in the middle, and scales it. Pictures are
+     copied into it when they are swapped in; there is no page flipping, and
+     frames are timed by a 60 Hz timer, not the screen's own signal.
+   - Not supported: turned layers, video formats (planes) on the display.
+   - All mailbox calls go through `pexpert/arm/pe_mbox.c`.
+   iOS's other drivers (multitouch and so on) need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so
    that drivers don't need a separate loader.
