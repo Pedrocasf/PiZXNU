@@ -349,6 +349,7 @@ when phase 5 starts.
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
    `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 46 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap and faults.
+   All 46 passed on a real Pi Zero v1.3 the same day.
    - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
      (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
      and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
