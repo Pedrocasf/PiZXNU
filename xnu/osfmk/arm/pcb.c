@@ -65,6 +65,16 @@
 /* The user-mode CPSR value: ARM state, no interrupts masked. */
 #define ARM_USER_CPSR_DEFAULT	0x10
 
+/*
+ * What user mode may choose in its CPSR: the NZCVQ and GE flags and Thumb
+ * state. The rest (mode, interrupt masks, endianness, Jazelle) is ours: the
+ * return to user mode loads this value into SPSR, so an unfiltered one would
+ * let a caller of thread_set_state() run in a privileged mode.
+ */
+#define ARM_CPSR_THUMB		0x20
+#define ARM_USER_CPSR_MASK	(0xF8000000u | 0x000F0000u | ARM_CPSR_THUMB)
+#define ARM_USER_CPSR(v)	(((v) & ARM_USER_CPSR_MASK) | ARM_USER_CPSR_DEFAULT)
+
 extern thread_t	arm_switch_context(thread_t old, thread_continue_t continuation,
 		    thread_t new);
 extern void	arm_load_context(thread_t new);
@@ -80,6 +90,8 @@ unsigned int _MachineStateCount[] = {
 	[ARM_EXCEPTION_STATE64] = 0,
 	[8] = 0,
 	[ARM_THREAD_STATE32] = ARM_THREAD_STATE32_COUNT,
+	/* Every flavor VALID_THREAD_STATE_FLAVOR() lets exception.c index with. */
+	[ARM_NEON_STATE64] = 0,
 };
 
 /* ---- user state pointers ---- */
@@ -256,7 +268,7 @@ machine_thread_set_state(thread_t thread, thread_flavor_t flavor,
 		state->sp = ts->sp;
 		state->lr = ts->lr;
 		state->pc = ts->pc;
-		state->cpsr = ts->cpsr;
+		state->cpsr = ARM_USER_CPSR(ts->cpsr);
 		return KERN_SUCCESS;
 	}
 
@@ -345,6 +357,7 @@ machine_task_set_state(task_t task, int flavor, thread_state_t state,
 struct arm_act_context {
 	arm_saved_state_t	ss;
 	arm_vfpsaved_state_t	fs;
+	boolean_t		vfp_valid;
 };
 
 void *
@@ -360,6 +373,7 @@ act_thread_csave(void)
 		return NULL;
 	ctx->ss = *thread->machine.upcb;
 	ctx->fs = thread->machine.uvfp;
+	ctx->vfp_valid = thread->machine.vfp_valid;
 	return ctx;
 }
 
@@ -376,6 +390,7 @@ act_thread_catt(void *ctxp)
 		thread->machine.upcb = &thread->machine.uss;
 	*thread->machine.upcb = ctx->ss;
 	thread->machine.uvfp = ctx->fs;
+	thread->machine.vfp_valid = ctx->vfp_valid;
 	kfree(ctx, sizeof(*ctx));
 }
 
@@ -580,8 +595,10 @@ thread_set_wq_state32(thread_t thread, thread_state_t tstate)
 	bcopy(state->r, saved->r, sizeof(saved->r));
 	saved->sp = state->sp;
 	saved->lr = state->lr;
-	saved->pc = state->pc;
-	saved->cpsr = ARM_USER_CPSR_DEFAULT;
+	/* pc is a function pointer: bit 0 selects Thumb state. */
+	saved->pc = state->pc & ~1u;
+	saved->cpsr = ARM_USER_CPSR_DEFAULT |
+	    ((state->pc & 1) ? ARM_CPSR_THUMB : 0);
 	saved->exception = 0;
 	saved->fsr = 0;
 	saved->far = 0;
@@ -596,11 +613,13 @@ thread_userstack(thread_t thread, int flavor, thread_state_t tstate,
     unsigned int count, mach_vm_offset_t *user_stack, int *customstack)
 {
 	(void)thread;
-	(void)count;
 	switch (flavor) {
 	case ARM_THREAD_STATE:
 	case ARM_THREAD_STATE32: {
 		arm_thread_state_t *ts = (arm_thread_state_t *)tstate;
+
+		if (count < ARM_THREAD_STATE_COUNT)
+			return KERN_INVALID_ARGUMENT;
 
 		if (customstack)
 			*customstack = (ts->sp != 0);
@@ -617,11 +636,13 @@ thread_entrypoint(thread_t thread, int flavor, thread_state_t tstate,
     unsigned int count, mach_vm_offset_t *entry_point)
 {
 	(void)thread;
-	(void)count;
 	switch (flavor) {
 	case ARM_THREAD_STATE:
 	case ARM_THREAD_STATE32: {
 		arm_thread_state_t *ts = (arm_thread_state_t *)tstate;
+
+		if (count < ARM_THREAD_STATE_COUNT)
+			return KERN_INVALID_ARGUMENT;
 
 		*entry_point = ts->pc;
 		return KERN_SUCCESS;

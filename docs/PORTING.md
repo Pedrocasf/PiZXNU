@@ -346,6 +346,30 @@ when phase 5 starts.
    - Object-name note: the vector file is `vectors.s`, not `exception.s`,
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
+   **Thread review and self-test (2026-12-25).** `make test-threads` boots
+   the full kernel with `threadtest=1`, which runs `osfmk/arm/thread_test.c`
+   just before `bsd_init()`: 21 checks of blocking switches, continuations
+   and stack handoff, kernel preemption, and ARM and Thumb code running in
+   user mode in two tasks. An ordinary boot has no launchd, so it never
+   entered user mode. Fixed along the way:
+   - Prefetch aborts read the watchpoint FAR (c6,c0,1) as the fault address;
+     the first user instruction would have panicked. The saved pc is used.
+   - `thread_set_state()` stored any CPSR, so user code could ask to return
+     in SVC mode. Only the flags and Thumb bit are taken now.
+   - An interrupt in kernel mode did not take an urgent AST, so a busy kernel
+     thread could not be preempted.
+   - Alignment and external aborts were retried forever when `vm_fault()`
+     found the page present; they now reach the panic.
+   - Aborts ran `vm_fault()` with interrupts off, and a kernel-mode fault on
+     a user address (copyin/copyout) looked in `kernel_map`.
+   - Exception returns do CLREX. The test does not isolate this one: other
+     atomics in the interrupt path hide its absence.
+   - `machine_idle()` could sleep through an interrupt taken just before
+     WFI; an AST could be missed on the way to user mode; workqueue and
+     pthread entry points in Thumb state were started in ARM state.
+   Not done: VFP registers are not switched (user VFP instructions panic),
+   and `svc` and unresolved user faults panic until phase 5.
+
    **Status (2026-12-19, kernel link): the full `mach_kernel` links and boots to
    BSD init.** All 364 machine-dependent symbols are resolved;
    `tools/xnu-make` produces `build/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel`
@@ -533,8 +557,12 @@ when phase 5 starts.
    - `tools/make-hfs-ramdisk.py` builds `build/ramdisk.img`: a minimal HFS+
      volume with a root folder and `/dev`. `make ramdisk` builds it, `make
      full` builds it with the full kernel, and `make sdcard-full` makes an SD
-     card image with the full PiBoot image, firmware and an `initramfs
-     ramdisk.img followkernel` line in `config.txt`.
+     card image with a PiBoot `kernel.img` that embeds both the full kernel and
+     the ramdisk. The real Pi's firmware passed no ATAGS (`atags 0x00000000`)
+     with the `initramfs` and the legacy `ramfsfile`/`ramfsaddr` config lines,
+     so the SD-card PiBoot image carries the ramdisk itself. The normal
+     `make full` image still receives its initrd through ATAG_INITRD2 for the
+     QEMU tests; `make test-sd-embedded` checks the embedded image.
    - `IOFindBSDRoot` turns the memory map's RAMDisk into md0, HFS+ mounts it
      read-only, `devfs_kernel_mount` mounts `/dev`, and `bsd_utaskbootstrap`
      creates the init process. `load_init_program` reaches
@@ -580,16 +608,32 @@ when phase 5 starts.
      properties, so `IOFindBSDRoot()` can find it. `/dev/sd0` is made by the
      `bcm2835_sdhci_devfs_init` pseudo-device hook after VFS init, because
      the IOKit driver starts before devfs is ready.
+   - The driver reads the four primary MBR entries from sector 0 and
+     exposes each valid partition as `sd0s1`–`sd0s4` (child `IOMedia` plus
+     BSD minor 1–4, with `Base` and `Size`). It checks offset 1024 of each
+     partition for the HFS/HFS+/HFSX signature and sets
+     `Content = Apple_HFS` on that partition; the whole-disk media has
+     `Leaf = false` when partitions exist. `IOMedia::matchPropertyTable()`
+     now implements the family-specific `Content`/`Whole`/`Leaf` matching,
+     which `IOFindBSDRoot()`'s default `Content = Apple_HFS` wait relies on.
    - `make test-sd` boots the full kernel with the HFS+ image attached as a
      raw SD card, no initrd, and `rd=sd0`. It checks the driver's card
      summary, `/dev/sd0`, the IOMedia boot-device path, `BSD root: sd0` and
-     the expected launchd failure. SDSC (4 MiB) and a sparse 4 GiB SDHC image
-     both identify, mount and pass a temporary read/write-readback test.
-   - Limitations: whole-disk only (no MBR/GPT partition scheme), 1-bit bus,
-     PIO rather than DMA, no card-detect interrupt or removal handling, and
-     the read-only root mount does not exercise writes. The BCM2835's
-     separate SDHOST controller is still unused; the card's FAT boot
-     partition and a future HFS+ root partition will need partition support.
+     the expected launchd failure. The raw whole-disk path was also tested
+     with a sparse 4 GiB SDHC image.
+   - `make test-sd-mbr` wraps the HFS+ image in an MBR disk with a FAT
+     partition and an HFS+ partition, boots with no `rd=`, and checks that
+     the driver finds `sd0s2` through `Content = Apple_HFS`, creates
+     `/dev/sd0s2`, and mounts it as the root. Both tests end at the expected
+     launchd failure, and a temporary read/write-readback self-test passed
+     for SDSC and SDHC.
+   - Limitations: primary MBR partitions only (`sd0s1`–`sd0s4`); GPT and
+     extended/logical partitions are not supported. The bus is 1-bit, I/O is
+     PIO rather than DMA, there is no card-detect interrupt or removal
+     handling, and the read-only root mount does not exercise writes. The
+     BCM2835's separate SDHOST controller is still unused. On a real Pi,
+     `make sdcard-full` still boots the HFS+ ramdisk until userland exists;
+     there is no FAT driver for the card's boot partition.
    - `tools/xnu-make` passes `-sect` to `kextsymboltool` because the ARM port
      does not yet define the complete export surface and loads no kexts. This
      lets a changed `MASTER.arm` regenerate the kernel symbol sets instead of
@@ -597,8 +641,9 @@ when phase 5 starts.
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.
-6. **Drivers.** SDHCI storage is now implemented as a whole-disk PIO driver;
-   SDHOST, USB (DWC OTG), framebuffer through the mailbox, and input remain.
+6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
+   primary MBR partition support; SDHOST, USB (DWC OTG), framebuffer through
+   the mailbox, and input remain.
    iOS's own drivers (IOMobileFramebuffer, multitouch, and so on) need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so

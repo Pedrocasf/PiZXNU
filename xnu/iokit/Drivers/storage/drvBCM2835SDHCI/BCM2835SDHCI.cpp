@@ -154,6 +154,16 @@ extern "C" int devfs_is_ready(void);
 #define SD_SECTOR_SIZE			512
 #define SD_MAX_TRANSFER_BLOCKS		128
 
+/* Primary MBR partition table. */
+#define MBR_SIGNATURE_OFFSET		510
+#define MBR_PARTITION_TABLE_OFFSET	446
+#define MBR_PARTITION_ENTRY_SIZE	16
+#define MBR_PARTITION_COUNT		4
+#define MBR_TYPE_EXTENDED		0x05
+#define MBR_TYPE_EXTENDED_LBA		0x0F
+#define MBR_TYPE_LINUX_EXTENDED		0x85
+#define MBR_TYPE_GPT_PROTECTIVE		0xEE
+
 /* Property mailbox. */
 #define MBOX_READ			0x00
 #define MBOX_STATUS			0x18
@@ -179,9 +189,37 @@ extern "C" int devfs_is_ready(void);
  */
 class IOMedia : public IOService {
 	OSDeclareDefaultStructors(IOMedia);
+
+public:
+	virtual bool matchPropertyTable(OSDictionary *table, SInt32 *score);
 };
 
 OSDefineMetaClassAndStructors(IOMedia, IOService);
+
+bool
+IOMedia::matchPropertyTable(OSDictionary *table, SInt32 *score)
+{
+	(void)score;
+
+	if (!compareProperty(table, "Content"))
+		return false;
+	if (!compareProperty(table, "Whole"))
+		return false;
+	if (!compareProperty(table, "Leaf"))
+		return false;
+
+	return true;
+}
+
+struct BCM2835MBRPartition {
+	bool valid;
+	bool hfs;
+	uint8_t type;
+	uint64_t base_sector;
+	uint64_t sector_count;
+	uint32_t sector_size;
+	IOMedia *media;
+};
 
 #define super IOService
 
@@ -196,11 +234,10 @@ public:
 	int readBlocks(uint64_t sector, uint32_t count, void *data);
 	int writeBlocks(uint64_t sector, uint32_t count, const void *data);
 
-	uint32_t getSectorSize(void) const { return sector_size; }
-	void setSectorSize(uint32_t size) { sector_size = size; }
-	uint64_t getByteSize(void) const { return total_bytes; }
+	bool getRegion(uint32_t minor, uint64_t *base_sector,
+		       uint64_t *sector_count, uint32_t *sector_size) const;
+	bool setRegionSectorSize(uint32_t minor, uint32_t size);
 	bool isWritable(void) const { return writable; }
-	bool isCardPresent(void) const { return card_present; }
 	void registerDevfsNode(void);
 
 private:
@@ -227,6 +264,7 @@ private:
 	bool controllerInit(void);
 	bool setClock(uint32_t target_hz);
 	bool cardInit(void);
+	bool mbrDetect(void);
 	bool hfsDetect(void);
 	bool registerBlockDevice(void);
 	bool createMedia(void);
@@ -238,12 +276,14 @@ private:
 	int readSectorsLocked(uint64_t sector, uint32_t count, void *data);
 	int writeSectorsLocked(uint64_t sector, uint32_t count,
 			       const void *data);
+	void releaseMedia(void);
 	void cleanup(void);
 
 	IOLock *lock;
 	IOMedia *media;
 	uint32_t emmc_clock_hz;
-	uint32_t sector_size;
+	uint32_t whole_sector_size;
+	uint32_t partition_count;
 	uint32_t rca;
 	uint32_t last_write_us;
 	uint64_t total_bytes;
@@ -251,6 +291,8 @@ private:
 	bool high_capacity;
 	bool writable;
 	bool hfs;
+	BCM2835MBRPartition partitions[MBR_PARTITION_COUNT];
+	void *devfs_nodes[MBR_PARTITION_COUNT + 1];
 	uint32_t bounce[SD_SECTOR_SIZE / 4];
 	uint8_t sector_buf[SD_SECTOR_SIZE];
 };
@@ -261,7 +303,6 @@ OSDefineMetaClassAndStructors(BCM2835SDHCI, IOService);
 static BCM2835SDHCI *gSDHCI;
 static volatile bool gDriverStarted;
 static int gBDevMajor = -1;
-static void *gDevfsNode;
 
 static int sdopen(dev_t dev, int flags, int devtype, struct proc *p);
 static int sdclose(dev_t dev, int flags, int devtype, struct proc *p);
@@ -324,6 +365,43 @@ statusToError(uint32_t status)
 	if (err & 0x0011u)	/* command timeout or data timeout */
 		return -ETIMEDOUT;
 	return -EIO;
+}
+
+static inline uint32_t
+le32(const uint8_t *p)
+{
+	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+	    ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool
+isHfsSignature(const uint8_t *p)
+{
+	return (p[0] == 0x48 && (p[1] == 0x2B || p[1] == 0x58)) ||
+	    (p[0] == 0x42 && p[1] == 0x44);
+}
+
+static void
+setStringProperty(IOService *service, const char *key, const char *value)
+{
+	OSString *str = OSString::withCString(value);
+
+	if (str) {
+		service->setProperty(key, str);
+		str->release();
+	}
+}
+
+static void
+setNumberProperty(IOService *service, const char *key, uint64_t value,
+		  unsigned int bits)
+{
+	OSNumber *num = OSNumber::withNumber((unsigned long long)value, bits);
+
+	if (num) {
+		service->setProperty(key, num);
+		num->release();
+	}
 }
 
 /*
@@ -1048,7 +1126,7 @@ BCM2835SDHCI::cardInit(void)
 		IOLog("BCM2835SDHCI: clock switch failed, continuing at 400 kHz\n");
 
 	card_present = true;
-	sector_size = SD_SECTOR_SIZE;
+	whole_sector_size = SD_SECTOR_SIZE;
 	writable = (regRead32(SDHCI_PRESENT_STATE) &
 	    SDHCI_PRES_WRITE_PROTECT) == 0;
 
@@ -1056,22 +1134,91 @@ BCM2835SDHCI::cardInit(void)
 }
 
 bool
-BCM2835SDHCI::hfsDetect(void)
+BCM2835SDHCI::mbrDetect(void)
 {
-	int err;
+	uint64_t total_sectors = total_bytes / SD_SECTOR_SIZE;
+	uint32_t valid = 0;
+	bool gpt_protective = false;
 
-	err = readSectorsLocked(2, 1, sector_buf);
-	if (err)
+	partition_count = 0;
+	for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+		partitions[i].valid = false;
+		partitions[i].hfs = false;
+		partitions[i].type = 0;
+		partitions[i].base_sector = 0;
+		partitions[i].sector_count = 0;
+		partitions[i].sector_size = SD_SECTOR_SIZE;
+		partitions[i].media = NULL;
+	}
+
+	if (readSectorsLocked(0, 1, sector_buf) != 0)
 		return false;
 
-	/*
-	 * HFS+ and HFSX have "H+" and "HX" at offset 1024; the older HFS
-	 * master directory block has "BD" there.  The HFS driver handles all
-	 * three, so publish the same Apple_HFS media content for them.
-	 */
-	if ((sector_buf[0] == 0x48 && sector_buf[1] == 0x2B) ||
-	    (sector_buf[0] == 0x48 && sector_buf[1] == 0x58) ||
-	    (sector_buf[0] == 0x42 && sector_buf[1] == 0x44)) {
+	if (sector_buf[MBR_SIGNATURE_OFFSET] != 0x55 ||
+	    sector_buf[MBR_SIGNATURE_OFFSET + 1] != 0xAA)
+		return hfsDetect();
+
+	for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+		const uint8_t *entry = sector_buf + MBR_PARTITION_TABLE_OFFSET +
+		    i * MBR_PARTITION_ENTRY_SIZE;
+		uint8_t type = entry[4];
+		uint64_t start = le32(entry + 8);
+		uint64_t count = le32(entry + 12);
+
+		if (type == 0 || count == 0)
+			continue;
+		if (type == MBR_TYPE_GPT_PROTECTIVE) {
+			gpt_protective = true;
+			IOLog("BCM2835SDHCI: GPT protective MBR ignored\n");
+			continue;
+		}
+		if (type == MBR_TYPE_EXTENDED || type == MBR_TYPE_EXTENDED_LBA ||
+		    type == MBR_TYPE_LINUX_EXTENDED) {
+			IOLog("BCM2835SDHCI: extended partition %u ignored\n",
+			    i + 1);
+			continue;
+		}
+		if (start == 0 || start >= total_sectors ||
+		    count > total_sectors - start) {
+			IOLog("BCM2835SDHCI: invalid MBR partition %u\n",
+			    i + 1);
+			continue;
+		}
+
+		partitions[i].valid = true;
+		partitions[i].type = type;
+		partitions[i].base_sector = start;
+		partitions[i].sector_count = count;
+		partitions[i].sector_size = SD_SECTOR_SIZE;
+		valid++;
+	}
+
+	partition_count = valid;
+	if (valid == 0 && gpt_protective)
+		return false;
+	if (valid == 0)
+		return hfsDetect();
+
+	for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+		if (!partitions[i].valid)
+			continue;
+		if (readSectorsLocked(partitions[i].base_sector + 2, 1,
+		    sector_buf) != 0)
+			continue;
+		if (isHfsSignature(sector_buf))
+			partitions[i].hfs = true;
+	}
+
+	return true;
+}
+
+bool
+BCM2835SDHCI::hfsDetect(void)
+{
+	if (readSectorsLocked(2, 1, sector_buf) != 0)
+		return false;
+
+	if (isHfsSignature(sector_buf)) {
 		hfs = true;
 		return true;
 	}
@@ -1098,11 +1245,53 @@ BCM2835SDHCI::registerBlockDevice(void)
 }
 
 bool
+BCM2835SDHCI::getRegion(uint32_t disk_minor, uint64_t *base_sector,
+			uint64_t *sector_count, uint32_t *sector_size) const
+{
+	if (!card_present)
+		return false;
+
+	if (disk_minor == 0) {
+		*base_sector = 0;
+		*sector_count = total_bytes / SD_SECTOR_SIZE;
+		*sector_size = whole_sector_size;
+		return true;
+	}
+
+	if (disk_minor <= MBR_PARTITION_COUNT) {
+		const BCM2835MBRPartition &p = partitions[disk_minor - 1];
+
+		if (p.valid) {
+			*base_sector = p.base_sector;
+			*sector_count = p.sector_count;
+			*sector_size = p.sector_size;
+			return true;
+		}
+	}
+
+	return false;
+}
+
+bool
+BCM2835SDHCI::setRegionSectorSize(uint32_t disk_minor, uint32_t size)
+{
+	if (disk_minor == 0) {
+		whole_sector_size = size;
+		return true;
+	}
+
+	if (disk_minor <= MBR_PARTITION_COUNT &&
+	    partitions[disk_minor - 1].valid) {
+		partitions[disk_minor - 1].sector_size = size;
+		return true;
+	}
+
+	return false;
+}
+
+bool
 BCM2835SDHCI::createMedia(void)
 {
-	OSNumber *num;
-	OSString *str;
-
 	media = new IOMedia;
 	if (!media)
 		return false;
@@ -1112,46 +1301,16 @@ BCM2835SDHCI::createMedia(void)
 		return false;
 	}
 
-	str = OSString::withCString("sd0");
-	if (str) {
-		media->setProperty(kIOBSDNameKey, str);
-		str->release();
-	}
-
-	num = OSNumber::withNumber((unsigned long long)gBDevMajor, 32);
-	if (num) {
-		media->setProperty(kIOBSDMajorKey, num);
-		num->release();
-	}
-
-	num = OSNumber::withNumber(0ULL, 32);
-	if (num) {
-		media->setProperty(kIOBSDMinorKey, num);
-		num->release();
-	}
-
-	num = OSNumber::withNumber((unsigned long long)total_bytes, 64);
-	if (num) {
-		media->setProperty("Size", num);
-		num->release();
-	}
-
-	num = OSNumber::withNumber((unsigned long long)SD_SECTOR_SIZE, 32);
-	if (num) {
-		media->setProperty("Preferred Block Size", num);
-		num->release();
-	}
-
-	if (hfs) {
-		str = OSString::withCString("Apple_HFS");
-		if (str) {
-			media->setProperty("Content", str);
-			str->release();
-		}
-	}
-
+	setStringProperty(media, kIOBSDNameKey, "sd0");
+	setNumberProperty(media, kIOBSDMajorKey, (uint64_t)gBDevMajor, 32);
+	setNumberProperty(media, kIOBSDMinorKey, 0, 32);
+	setNumberProperty(media, "Size", total_bytes, 64);
+	setNumberProperty(media, "Preferred Block Size", SD_SECTOR_SIZE, 32);
+	if (partition_count == 0 && hfs)
+		setStringProperty(media, "Content", "Apple_HFS");
 	media->setProperty("Whole", kOSBooleanTrue);
-	media->setProperty("Leaf", kOSBooleanTrue);
+	media->setProperty("Leaf", partition_count == 0 ? kOSBooleanTrue :
+	    kOSBooleanFalse);
 
 	if (!media->attach(this)) {
 		media->release();
@@ -1160,31 +1319,120 @@ BCM2835SDHCI::createMedia(void)
 	}
 
 	media->registerService();
+
+	for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+		IOMedia *pmedia;
+		char name[16];
+
+		if (!partitions[i].valid)
+			continue;
+
+		pmedia = new IOMedia;
+		if (!pmedia) {
+			IOLog("BCM2835SDHCI: no memory for sd0s%u media\n",
+			    i + 1);
+			continue;
+		}
+		if (!pmedia->init()) {
+			pmedia->release();
+			IOLog("BCM2835SDHCI: sd0s%u media init failed\n",
+			    i + 1);
+			continue;
+		}
+
+		snprintf(name, sizeof(name), "sd0s%u", i + 1);
+		setStringProperty(pmedia, kIOBSDNameKey, name);
+		setNumberProperty(pmedia, kIOBSDMajorKey,
+		    (uint64_t)gBDevMajor, 32);
+		setNumberProperty(pmedia, kIOBSDMinorKey, i + 1, 32);
+		setNumberProperty(pmedia, "Size",
+		    partitions[i].sector_count * SD_SECTOR_SIZE, 64);
+		setNumberProperty(pmedia, "Base",
+		    partitions[i].base_sector * SD_SECTOR_SIZE, 64);
+		setNumberProperty(pmedia, "Preferred Block Size",
+		    SD_SECTOR_SIZE, 32);
+		if (partitions[i].hfs)
+			setStringProperty(pmedia, "Content", "Apple_HFS");
+		pmedia->setProperty("Whole", kOSBooleanFalse);
+		pmedia->setProperty("Leaf", kOSBooleanTrue);
+
+		if (!pmedia->attach(media)) {
+			pmedia->release();
+			IOLog("BCM2835SDHCI: sd0s%u attach failed\n", i + 1);
+			continue;
+		}
+		pmedia->registerService();
+		partitions[i].media = pmedia;
+	}
+
 	return true;
 }
 
 void
 BCM2835SDHCI::registerDevfsNode(void)
 {
-	bool attempted = false;
-	bool created = false;
+	bool attempted[MBR_PARTITION_COUNT + 1];
+	bool created[MBR_PARTITION_COUNT + 1];
 
-	if (!lock)
+	if (!lock || gBDevMajor < 0 || !card_present)
 		return;
 
+	for (uint32_t i = 0; i <= MBR_PARTITION_COUNT; i++) {
+		attempted[i] = false;
+		created[i] = false;
+	}
+
 	IOLockLock(lock);
-	if (gDevfsNode == NULL && gBDevMajor >= 0 && card_present) {
-		attempted = true;
-		gDevfsNode = devfs_make_node(makedev(gBDevMajor, 0),
-		    DEVFS_BLOCK, UID_ROOT, GID_OPERATOR, 0600, "sd0");
-		created = (gDevfsNode != NULL);
+	for (uint32_t i = 0; i <= MBR_PARTITION_COUNT; i++) {
+		dev_t dev;
+
+		if (i > 0 && !partitions[i - 1].valid)
+			continue;
+		if (devfs_nodes[i] != NULL)
+			continue;
+
+		dev = makedev(gBDevMajor, i);
+		attempted[i] = true;
+		if (i == 0) {
+			devfs_nodes[i] = devfs_make_node(dev, DEVFS_BLOCK,
+			    UID_ROOT, GID_OPERATOR, 0600, "sd0");
+		} else {
+			devfs_nodes[i] = devfs_make_node(dev, DEVFS_BLOCK,
+			    UID_ROOT, GID_OPERATOR, 0600, "sd0s%u", i);
+		}
+		created[i] = (devfs_nodes[i] != NULL);
 	}
 	IOLockUnlock(lock);
 
-	if (created)
-		IOLog("BCM2835SDHCI: created /dev/sd0\n");
-	else if (attempted)
-		IOLog("BCM2835SDHCI: devfs_make_node(sd0) failed\n");
+	for (uint32_t i = 0; i <= MBR_PARTITION_COUNT; i++) {
+		if (created[i]) {
+			if (i == 0)
+				IOLog("BCM2835SDHCI: created /dev/sd0\n");
+			else
+				IOLog("BCM2835SDHCI: created /dev/sd0s%u\n", i);
+		} else if (attempted[i]) {
+			if (i == 0)
+				IOLog("BCM2835SDHCI: devfs_make_node(sd0) failed\n");
+			else
+				IOLog("BCM2835SDHCI: devfs_make_node(sd0s%u) failed\n",
+				    i);
+		}
+	}
+}
+
+void
+BCM2835SDHCI::releaseMedia(void)
+{
+	for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+		if (partitions[i].media) {
+			partitions[i].media->release();
+			partitions[i].media = NULL;
+		}
+	}
+	if (media) {
+		media->release();
+		media = NULL;
+	}
 }
 
 void
@@ -1196,10 +1444,7 @@ BCM2835SDHCI::cleanup(void)
 		IOLockFree(lock);
 		lock = NULL;
 	}
-	if (media) {
-		media->release();
-		media = NULL;
-	}
+	releaseMedia();
 }
 
 bool
@@ -1211,7 +1456,8 @@ BCM2835SDHCI::start(IOService *provider)
 	lock = NULL;
 	media = NULL;
 	emmc_clock_hz = 0;
-	sector_size = SD_SECTOR_SIZE;
+	whole_sector_size = SD_SECTOR_SIZE;
+	partition_count = 0;
 	rca = 0;
 	last_write_us = 0;
 	total_bytes = 0;
@@ -1219,6 +1465,17 @@ BCM2835SDHCI::start(IOService *provider)
 	high_capacity = false;
 	writable = false;
 	hfs = false;
+	for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+		partitions[i].valid = false;
+		partitions[i].hfs = false;
+		partitions[i].type = 0;
+		partitions[i].base_sector = 0;
+		partitions[i].sector_count = 0;
+		partitions[i].sector_size = SD_SECTOR_SIZE;
+		partitions[i].media = NULL;
+	}
+	for (uint32_t i = 0; i <= MBR_PARTITION_COUNT; i++)
+		devfs_nodes[i] = NULL;
 
 	gDriverStarted = true;
 
@@ -1239,7 +1496,7 @@ BCM2835SDHCI::start(IOService *provider)
 
 	gSDHCI = this;
 
-	(void)hfsDetect();
+	(void)mbrDetect();
 
 	if (!registerBlockDevice()) {
 		cleanup();
@@ -1251,9 +1508,24 @@ BCM2835SDHCI::start(IOService *provider)
 		return false;
 	}
 
-	IOLog("BCM2835SDHCI: sd0 %u MiB%s, %u Hz EMMC clock\n",
-	    (uint32_t)(total_bytes >> 20), hfs ? " (HFS)" : "",
-	    emmc_clock_hz);
+	if (partition_count > 0) {
+		IOLog("BCM2835SDHCI: sd0 %u MiB MBR, %u partition%s, "
+		    "%u Hz EMMC clock\n",
+		    (uint32_t)(total_bytes >> 20), partition_count,
+		    partition_count == 1 ? "" : "s", emmc_clock_hz);
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
+			if (!partitions[i].valid)
+				continue;
+			IOLog("BCM2835SDHCI: sd0s%u type 0x%02x, %u sectors%s\n",
+			    i + 1, partitions[i].type,
+			    (uint32_t)partitions[i].sector_count,
+			    partitions[i].hfs ? " (HFS)" : "");
+		}
+	} else {
+		IOLog("BCM2835SDHCI: sd0 %u MiB%s, %u Hz EMMC clock\n",
+		    (uint32_t)(total_bytes >> 20), hfs ? " (HFS)" : "",
+		    emmc_clock_hz);
+	}
 
 	if (devfs_is_ready())
 		registerDevfsNode();
@@ -1264,34 +1536,14 @@ BCM2835SDHCI::start(IOService *provider)
 void
 BCM2835SDHCI::stop(IOService *provider)
 {
-	if (gSDHCI == this)
-		gSDHCI = NULL;
-	if (media) {
-		media->release();
-		media = NULL;
-	}
-	if (lock) {
-		IOLockFree(lock);
-		lock = NULL;
-	}
-
+	cleanup();
 	super::stop(provider);
 }
 
 void
 BCM2835SDHCI::free(void)
 {
-	if (gSDHCI == this)
-		gSDHCI = NULL;
-	if (media) {
-		media->release();
-		media = NULL;
-	}
-	if (lock) {
-		IOLockFree(lock);
-		lock = NULL;
-	}
-
+	cleanup();
 	super::free();
 }
 
@@ -1333,9 +1585,12 @@ BCM2835SDHCI::writeBlocks(uint64_t sector, uint32_t count,
 static int
 sdopen(dev_t dev, int flags, __unused int devtype, __unused struct proc *p)
 {
-	if (minor(dev) != 0)
-		return ENXIO;
-	if (gSDHCI == NULL || !gSDHCI->isCardPresent())
+	uint64_t base_sector, sector_count;
+	uint32_t sector_size;
+
+	if (gSDHCI == NULL ||
+	    !gSDHCI->getRegion(minor(dev), &base_sector, &sector_count,
+	    &sector_size))
 		return ENXIO;
 	if ((flags & FWRITE) && !gSDHCI->isWritable())
 		return EROFS;
@@ -1358,18 +1613,24 @@ sdstrategy(struct buf *bp)
 	uint64_t offset;
 	uint64_t len;
 	uint64_t byte_size;
+	uint64_t base_sector;
+	uint64_t sector_count;
+	uint32_t sector_size;
+	uint32_t disk_minor = minor(buf_device(bp));
 	int err = 0;
 
-	if (sd == NULL || minor(buf_device(bp)) != 0) {
+	if (sd == NULL ||
+	    !sd->getRegion(disk_minor, &base_sector, &sector_count,
+	    &sector_size)) {
 		buf_seterror(bp, ENXIO);
 		buf_biodone(bp);
 		return;
 	}
 
-	byte_size = sd->getByteSize();
+	byte_size = sector_count * SD_SECTOR_SIZE;
 	buf_setresid(bp, buf_count(bp));
 
-	offset = (uint64_t)buf_blkno(bp) * (uint64_t)sd->getSectorSize();
+	offset = (uint64_t)buf_blkno(bp) * (uint64_t)sector_size;
 	if (offset >= byte_size) {
 		if (offset > byte_size)
 			buf_seterror(bp, EINVAL);
@@ -1403,10 +1664,10 @@ sdstrategy(struct buf *bp)
 	}
 
 	if (buf_flags(bp) & B_READ)
-		err = sd->readBlocks(offset / SD_SECTOR_SIZE,
+		err = sd->readBlocks(base_sector + offset / SD_SECTOR_SIZE,
 		    (uint32_t)(len / SD_SECTOR_SIZE), vaddr);
 	else
-		err = sd->writeBlocks(offset / SD_SECTOR_SIZE,
+		err = sd->writeBlocks(base_sector + offset / SD_SECTOR_SIZE,
 		    (uint32_t)(len / SD_SECTOR_SIZE), vaddr);
 
 	buf_unmap(bp);
@@ -1427,9 +1688,14 @@ sdioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag,
 	BCM2835SDHCI *sd = gSDHCI;
 	uint32_t *u32p = (uint32_t *)data;
 	uint64_t *u64p = (uint64_t *)data;
+	uint32_t disk_minor = minor(dev);
+	uint64_t base_sector, sector_count;
+	uint32_t sector_size;
 	int error;
 
-	if (minor(dev) != 0 || sd == NULL)
+	if (sd == NULL ||
+	    !sd->getRegion(disk_minor, &base_sector, &sector_count,
+	    &sector_size))
 		return ENXIO;
 
 	error = proc_suser(p);
@@ -1444,10 +1710,10 @@ sdioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag,
 		*u64p = 32;
 		break;
 	case DKIOCGETMAXBYTECOUNTREAD:
-		*u64p = 32 * SD_SECTOR_SIZE;
+		*u64p = 32 * sector_size;
 		break;
 	case DKIOCGETMAXBYTECOUNTWRITE:
-		*u64p = 32 * SD_SECTOR_SIZE;
+		*u64p = 32 * sector_size;
 		break;
 	case DKIOCGETMAXSEGMENTCOUNTREAD:
 	case DKIOCGETMAXSEGMENTCOUNTWRITE:
@@ -1455,7 +1721,7 @@ sdioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag,
 		break;
 	case DKIOCGETMAXSEGMENTBYTECOUNTREAD:
 	case DKIOCGETMAXSEGMENTBYTECOUNTWRITE:
-		*u64p = 32 * SD_SECTOR_SIZE;
+		*u64p = 32 * sector_size;
 		break;
 	case DKIOCGETMINSEGMENTALIGNMENTBYTECOUNT:
 		*u64p = SD_SECTOR_SIZE;
@@ -1464,21 +1730,23 @@ sdioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag,
 		*u64p = 32;
 		break;
 	case DKIOCGETBLOCKSIZE:
-		*u32p = sd->getSectorSize();
+		*u32p = sector_size;
 		break;
 	case DKIOCSETBLOCKSIZE:
 		if (*u32p < SD_SECTOR_SIZE ||
 		    (*u32p & (*u32p - 1)) != 0 ||
 		    *u32p > 65536)
 			return EINVAL;
-		sd->setSectorSize(*u32p);
+		if (!sd->setRegionSectorSize(disk_minor, *u32p))
+			return ENXIO;
+		sector_size = *u32p;
 		break;
 	case DKIOCGETBLOCKCOUNT32:
-		*u32p = (uint32_t)(sd->getByteSize() /
-		    sd->getSectorSize());
+		*u32p = (uint32_t)((sector_count * SD_SECTOR_SIZE) /
+		    sector_size);
 		break;
 	case DKIOCGETBLOCKCOUNT:
-		*u64p = sd->getByteSize() / sd->getSectorSize();
+		*u64p = (sector_count * SD_SECTOR_SIZE) / sector_size;
 		break;
 	case DKIOCGETPHYSICALBLOCKSIZE:
 		*u32p = SD_SECTOR_SIZE;
@@ -1504,10 +1772,15 @@ sdioctl(dev_t dev, u_long cmd, caddr_t data, __unused int flag,
 static int
 sdpsize(dev_t dev)
 {
-	if (minor(dev) != 0 || gSDHCI == NULL)
+	uint64_t base_sector, sector_count;
+	uint32_t sector_size;
+
+	if (gSDHCI == NULL ||
+	    !gSDHCI->getRegion(minor(dev), &base_sector, &sector_count,
+	    &sector_size))
 		return -1;
 
-	return (int)gSDHCI->getSectorSize();
+	return (int)sector_size;
 }
 
 /*

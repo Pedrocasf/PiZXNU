@@ -21,6 +21,7 @@ make sdcard                     # build/sdcard/: firmware + early kernel for a r
 make full                       # full XNU mach_kernel, PiBoot image and HFS+ ramdisk
 make test-full                  # boot the full kernel with the ramdisk on QEMU
 make test-sd                    # boot it with the HFS+ image as a raw SD card
+make test-sd-mbr                # MBR disk with the HFS+ image in partition 2
 make sdcard-full                # full kernel + ramdisk + firmware for a real Pi Zero
 ```
 
@@ -32,8 +33,13 @@ phase 5 adds userland.
 `make test-sd` attaches the same HFS+ image as a raw SD card (without an
 initrd) and checks that the BCM2835 SDHCI driver recognises it, creates
 `/dev/sd0`, mounts it as the root filesystem, and reaches the same launchd
-exec attempt. The driver currently exposes the whole card as one disk; it
-does not parse a partition table yet.
+exec attempt.
+
+`make test-sd-mbr` wraps the HFS+ image in an MBR disk with a FAT partition
+and an HFS+ partition, boots with no `rd=`, and checks that the driver finds
+`sd0s2` through `Content = Apple_HFS` and mounts it. The driver parses
+primary MBR partitions (`sd0s1`–`sd0s4`); GPT and extended/logical
+partitions are not supported yet.
 
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
 console is available over the Pi Zero's "USB" port (it shows up as a serial

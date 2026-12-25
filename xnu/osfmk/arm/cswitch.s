@@ -154,6 +154,7 @@ _arm_return_to_user:
 	cpsid	if
 	mrc	p15, 0, r0, c13, c0, 4		/* reload current_thread */
 
+	clrex					/* an interrupted user STREX must fail */
 	add	r0, r0, #TH_USS			/* &uss */
 
 	ldr	r1, [r0, #SS_CPSR]

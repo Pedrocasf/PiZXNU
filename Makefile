@@ -10,10 +10,20 @@
 #                with it embedded -> build/kernel.full.img, and the HFS+ ramdisk
 #   make test-full  boot that full kernel on QEMU with the ramdisk and check it
 #                reaches BSD init
+#   make test-threads  boot it with threadtest=1: context switches, kernel
+#                preemption and user-mode code (osfmk/arm/thread_test.c)
+#   make threadtest-image  build/kernel.threads.img: the same test for a real Pi;
+#                run it with tools/piload --piboot build/kernel.threads.img
+#   make usbdiag-image  build/kernel.usbdiag.img: a PiBoot that blinks how far
+#                the USB connection gets (boot/piboot/usbdiag.c)
 #   make test-sd    boot it with the HFS+ image as a raw SD card and check that
 #                the SDHCI driver mounts it as sd0
-#   make sdcard-full  build/sdcard-full/: the full kernel, ramdisk, and firmware
-#                for the FAT boot partition, with initramfs in config.txt
+#   make test-sd-mbr  boot it with an MBR disk whose second primary partition is
+#                the HFS+ image and check that it mounts as sd0s2
+#   make test-sd-embedded  boot the SD-card PiBoot image with the HFS+ ramdisk
+#                embedded and check that it mounts as md0
+#   make sdcard-full  build/sdcard-full/: the full kernel and ramdisk embedded in
+#                kernel.img, plus the firmware for the FAT boot partition
 #
 # The early kernel is built straight from its xnu sources here; `make full` uses
 # the full XNU build in xnu/.
@@ -56,6 +66,8 @@ QEMU     := $(TOOLS)/qemu-system-arm
 XNU_FULL_KERNEL := $(BUILD)/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel
 FULL_PIBOOT_ELF := $(BUILD)/piboot_full.elf
 FULL_KERNEL_IMG := $(BUILD)/kernel.full.img
+SD_PIBOOT_ELF := $(BUILD)/piboot_sd.elf
+SD_KERNEL_IMG := $(BUILD)/kernel.sd.img
 RAMDISK_IMG := $(BUILD)/ramdisk.img
 
 # Raspberry Pi GPU firmware for the SD card. Broadcom's licence allows
@@ -65,7 +77,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-sd clean
+.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads threadtest-image usbdiag-image test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -126,17 +138,67 @@ $(BUILD)/piboot/kernel_blob_full.o: boot/piboot/kernel_blob.S $(XNU_FULL_KERNEL)
 	@mkdir -p $(dir $@)
 	$(BCC) $(BCFLAGS) -DKERNEL_FILE='"$(XNU_FULL_KERNEL)"' -c $< -o $@
 
+$(BUILD)/piboot/ramdisk_blob.o: boot/piboot/ramdisk_blob.S $(RAMDISK_IMG)
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(RAMDISK_IMG)"' -c $< -o $@
+
+$(BUILD)/piboot/main_embed.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EMBED_RAMDISK -c $< -o $@
+
 $(FULL_PIBOOT_ELF): $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
 	ld.lld -T boot/piboot/piboot.ld -o $@ $(PIBOOT_OBJS) $(BUILD)/piboot/kernel_blob_full.o
 
 $(FULL_KERNEL_IMG): $(FULL_PIBOOT_ELF)
 	llvm-objcopy -O binary $< $@
 
+$(SD_PIBOOT_ELF): $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(SD_KERNEL_IMG): $(SD_PIBOOT_ELF)
+	llvm-objcopy -O binary $< $@
+
 test-full: full $(RAMDISK_IMG)
 	boot/qemu-full.sh
 
+$(BUILD)/piboot/main_threads.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EXTRA_ARGS='" threadtest=2"' -c $< -o $@
+
+$(BUILD)/piboot_threads.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_threads.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.threads.img: $(BUILD)/piboot_threads.elf
+	llvm-objcopy -O binary $< $@
+
+# PiBoot with USB diagnostics on the LED and a load window that stays open.
+$(BUILD)/piboot/main_usbdiag.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_USB_DIAG -c $< -o $@
+
+$(BUILD)/piboot_usbdiag.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_usbdiag.o $(BUILD)/piboot/kernel_blob.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.usbdiag.img: $(BUILD)/piboot_usbdiag.elf
+	llvm-objcopy -O binary $< $@
+
+usbdiag-image: $(BUILD)/kernel.usbdiag.img
+
+threadtest-image: full
+	$(MAKE) $(BUILD)/kernel.threads.img
+
+test-threads: full $(RAMDISK_IMG)
+	boot/qemu-threads.sh
+
 test-sd: full $(RAMDISK_IMG)
 	boot/qemu-sd.sh
+
+test-sd-mbr: full $(RAMDISK_IMG)
+	boot/qemu-sd-mbr.sh
+
+test-sd-embedded: full
+	$(MAKE) $(SD_KERNEL_IMG)
+	boot/qemu-sd-embedded.sh
 
 $(FW_CACHE)/%:
 	@mkdir -p $(FW_CACHE)
@@ -149,14 +211,12 @@ sdcard: $(BUILD)/kernel.img $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.tx
 	@echo "SD card boot files in $(BUILD)/sdcard; see docs/REAL_HARDWARE.md"
 
 sdcard-full: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	$(MAKE) $(SD_KERNEL_IMG)
 	rm -rf $(BUILD)/sdcard-full && mkdir -p $(BUILD)/sdcard-full
 	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
 	   $(BUILD)/sdcard-full/
-	cp $(FULL_KERNEL_IMG) $(BUILD)/sdcard-full/kernel.img
-	cp $(RAMDISK_IMG) $(BUILD)/sdcard-full/ramdisk.img
-	printf '\n# HFS+ root filesystem supplied through ATAG_INITRD2.\ninitramfs ramdisk.img followkernel\n' \
-	   >> $(BUILD)/sdcard-full/config.txt
-	@echo "Full-kernel SD card boot files in $(BUILD)/sdcard-full; see docs/REAL_HARDWARE.md"
+	cp $(SD_KERNEL_IMG) $(BUILD)/sdcard-full/kernel.img
+	@echo "Full-kernel SD card boot files in $(BUILD)/sdcard-full (HFS+ ramdisk embedded in kernel.img); see docs/REAL_HARDWARE.md"
 
 clean:
 	rm -rf $(BUILD)

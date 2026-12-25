@@ -3,7 +3,7 @@
  * here in SVC mode, MMU and D-cache off, with r0 = 0, r1 = machine type,
  * r2 = ATAGS/DTB pointer. QEMU's -kernel with an ELF image enters the same way.
  */
-#define RELOC_SCRATCH	0x00800000
+#define RELOC_SCRATCH	0x02000000
 
 	.syntax unified
 	.arm
@@ -16,7 +16,7 @@ _start:
 	 * PiBoot is linked at 0x8000, where the firmware puts kernel.img. If we
 	 * were loaded elsewhere (QEMU loads raw images at 0x10000; kernel_old=1
 	 * loads at 0), move to 0x8000 first. The image is copied in two steps
-	 * through a scratch area at 8 MB so that no copy overwrites the code doing
+	 * through a scratch area at 32 MB so that no copy overwrites the code doing
 	 * the copying. Only r4-r9 are used: r0-r2 hold the firmware's arguments.
 	 */
 	adr	r4, _start			/* where we are */

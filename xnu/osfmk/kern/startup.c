@@ -334,6 +334,18 @@ kernel_bootstrap_thread(void)
 	mac_policy_initmach();
 #endif
 
+#ifdef	__arm__
+	{
+		/* PiZXNU: osfmk/arm/thread_test.c, with "threadtest=1"; 2 stops after it. */
+		extern void	arm_thread_selftest(boolean_t);
+		int		threadtest = 0;
+
+		if (PE_parse_boot_argn("threadtest", &threadtest,
+		    sizeof (threadtest)) && threadtest)
+			arm_thread_selftest(threadtest == 2);
+	}
+#endif
+
 	/*
 	 *	Start the user bootstrap.
 	 */

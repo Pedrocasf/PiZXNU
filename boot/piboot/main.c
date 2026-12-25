@@ -18,6 +18,9 @@
 #include <pexpert/arm/usbserial.h>
 
 extern const uint8_t kernel_blob_start[], kernel_blob_end[];
+#ifdef PIBOOT_EMBED_RAMDISK
+extern const uint8_t ramdisk_blob_start[], ramdisk_blob_end[];
+#endif
 
 int usb_powered;
 
@@ -117,23 +120,40 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	       mem_base + mem_size, mem_size >> 20, rev, usb_powered ? "powered" : "unavailable");
 	if (mem_base != 0 || mem_size < STAGING_BASE + STAGING_MAX)
 		panic("unexpected memory layout");
+#ifndef PIBOOT_USB_DIAG		/* else usb_diag_window() brings it up */
 	console_usb_start();
+#endif
 
 	struct atag_info ai;
 	atags_parse(atags, &ai);
 	const char *cmd = ai.cmdline;
 	uint32_t mem_end = mem_base + mem_size;
+	const char *initrd_source = "ATAG";
+
+#ifdef PIBOOT_EMBED_RAMDISK
+	/*
+	 * The real Pi firmware can pass no ATAGS at all (atags == 0), so the
+	 * SD-card PiBoot image embeds the HFS+ root image as a fallback.
+	 */
+	if (ai.initrd_size == 0) {
+		ai.initrd_start = (uint32_t)(uintptr_t)ramdisk_blob_start;
+		ai.initrd_size = (uint32_t)(ramdisk_blob_end - ramdisk_blob_start);
+		initrd_source = "embedded image";
+	}
+#endif
 
 	/*
-	 * The firmware/QEMU passes an initrd as ATAG_INITRD2. In this port it is
-	 * the HFS+ root image. Validate it now because the load window and the
-	 * kernel load can both overwrite memory.
+	 * The firmware/QEMU may pass an initrd as ATAG_INITRD2; the SD-card
+	 * image uses the embedded fallback above. Validate it now because the
+	 * load window and the kernel load can both overwrite memory.
 	 */
 	if (ai.initrd_size) {
 		if (ai.initrd_start < mem_base || ai.initrd_start >= mem_end ||
 		    ai.initrd_size > mem_end - ai.initrd_start)
-			panic("bad ATAG initrd %p/%u", ai.initrd_start, ai.initrd_size);
-		printf("Initrd from ATAG: %p, %u bytes\n", ai.initrd_start, ai.initrd_size);
+			panic("bad %s initrd %p/%u", initrd_source,
+			    ai.initrd_start, ai.initrd_size);
+		printf("Initrd from %s: %p, %u bytes\n", initrd_source,
+		    (void *)(uintptr_t)ai.initrd_start, ai.initrd_size);
 	}
 
 	const uint8_t *image = kernel_blob_start;
@@ -141,12 +161,18 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	uint32_t phys_limit = mem_end;
 	const char *source = "embedded";
 	struct loaded_image li;
+#ifdef PIBOOT_USB_DIAG
+	usb_diag_window(STAGING_BASE, STAGING_MAX, &li);
+	int received = 1;
+#else
+	int received = 0;
+#endif
 	int initrd_overlaps_staging = ai.initrd_size &&
 	    ai.initrd_start < STAGING_BASE + STAGING_MAX &&
 	    ai.initrd_start + ai.initrd_size > STAGING_BASE;
-	if (initrd_overlaps_staging) {
+	if (!received && initrd_overlaps_staging) {
 		printf("Initrd overlaps the load window; not opening it\n");
-	} else if (loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u,
+	} else if (received || loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u,
 				 STAGING_BASE, STAGING_MAX, &li) == 0) {
 		if (li.type == 1) {
 			printf("Starting the received PiBoot\n\n");
@@ -166,7 +192,7 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	/* If the kernel load reached the ATAG initrd, it has already been lost. */
 	if (ai.initrd_size && ai.initrd_start < round_page(k.phys_end) &&
 	    ai.initrd_start + ai.initrd_size > KERNEL_PHYS_BASE)
-		panic("kernel load overlaps the ATAG initrd");
+		panic("kernel load overlaps the initrd");
 
 	uint32_t next_phys = round_page(k.phys_end);
 	uint32_t ramdisk_phys = 0;
@@ -216,6 +242,12 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	ba->deviceTreeLength = dt_len;
 	char cmdline[BOOT_LINE_LENGTH];
 	strlcpy_(cmdline, cmd ? cmd : "debug=0x8 serial=3", sizeof(cmdline));
+#ifdef PIBOOT_EXTRA_ARGS
+	/* A test image: the firmware may not pass cmdline.txt at all. */
+	if (strlen(cmdline) + strlen(PIBOOT_EXTRA_ARGS) >= sizeof(cmdline))
+		panic("command line too long for the extra arguments");
+	strlcat_(cmdline, PIBOOT_EXTRA_ARGS, sizeof(cmdline));
+#endif
 	if (ramdisk_size &&
 	    !cmdline_has_key(cmdline, "rd") && !cmdline_has_key(cmdline, "rootdev")) {
 		if (strlen(cmdline) + strlen(" rd=md0") >= sizeof(cmdline))

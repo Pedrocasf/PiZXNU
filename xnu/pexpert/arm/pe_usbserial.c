@@ -21,6 +21,7 @@
 #include <pexpert/arm/usbserial.h>
 
 /* ---- DWC2 registers (offsets from the controller base) ---- */
+#define GOTGCTL		0x000
 #define GAHBCFG		0x008
 #define GUSBCFG		0x00C
 #define GRSTCTL		0x010
@@ -32,6 +33,8 @@
 #define GNPTXSTS	0x02C
 #define GSNPSID		0x040
 #define GHWCFG4		0x050
+#define GMDIOCSR	0x080	/* BCM2835: MDIO port to the USB PHY */
+#define GMDIOGEN	0x084
 #define DIEPTXF(n)	(0x100 + 4 * (n))	/* n >= 1 */
 #define DCFG		0x800
 #define DCTL		0x804
@@ -49,9 +52,12 @@
 #define PCGCCTL		0xE00
 #define DFIFO(n)	(0x1000 * ((n) + 1))
 
+#define GOTGCTL_BVALOEN		(1u << 6)
+#define GOTGCTL_BVALOVAL	(1u << 7)
 #define GUSBCFG_PHYIF16		(1u << 3)
 #define GUSBCFG_TRDT_MASK	(0xFu << 10)
 #define GUSBCFG_TRDT(x)		((uint32_t)(x) << 10)
+#define GUSBCFG_TERMSELDLPULSE	(1u << 22)
 #define GUSBCFG_FORCEHOST	(1u << 29)
 #define GUSBCFG_FORCEDEV	(1u << 30)
 #define GAHBCFG_NPTXFEMPLVL	(1u << 7)
@@ -168,7 +174,10 @@ static struct {
 	 * host -> Pi direction lossless (the kernel loader relies on it).
 	 */
 	int ep1_out_paused;
+	uint32_t bus_resets, setups, suspends;	/* for usbser_get_debug() */
 } us;
+
+uint32_t usbser_quirks;
 
 /* BCM2835 peripheral reads can be reordered across peripherals: fence them. */
 static inline void
@@ -218,6 +227,25 @@ wait_reg(uint32_t off, uint32_t mask, uint32_t want, uint32_t timeout)
 		if (now_us() - start > timeout)
 			return -1;
 	}
+}
+
+/*
+ * Writes a register of the BCM2835's USB PHY over MDIO. Broadcom does not
+ * document the PHY; the access method is that of librerpi's open firmware
+ * (rpi-open-firmware, BCM2708UsbPhy.cc).
+ */
+#define GMDIOCSR_BUSY		(1u << 31)
+#define GMDIOGEN_WRITE(r, v)	(0x50020000u | ((uint32_t)(r) << 18) | (v))
+
+static void
+phy_write(uint32_t reg, uint32_t value)
+{
+	wr(GMDIOGEN, 0xFFFFFFFFu);		/* preamble */
+	wait_reg(GMDIOCSR, GMDIOCSR_BUSY, 0, 10000);
+	wr(GMDIOGEN, GMDIOGEN_WRITE(reg, value));
+	wait_reg(GMDIOCSR, GMDIOCSR_BUSY, 0, 10000);
+	wr(GMDIOGEN, 0);
+	wait_reg(GMDIOCSR, GMDIOCSR_BUSY, 0, 10000);
 }
 
 static void
@@ -452,6 +480,7 @@ bus_reset(void)
 	wr(DIEPINT(0), 0xFF);
 	wr(DOEPINT(0), 0xFF);
 	us.ctrl_out_pending = 0;
+	us.bus_resets++;
 	us.state = USBSER_ATTACHED;
 	ep0_arm_out();
 }
@@ -476,6 +505,7 @@ rx_packet(void)
 		fifo_read(us.setup, bcnt, sizeof(us.setup));
 		break;
 	case PKTSTS_SETUP_DONE:
+		us.setups++;
 		wr(DOEPINT(0), 0xFF);
 		ep0_arm_out();
 		handle_setup();
@@ -544,6 +574,7 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	us.clo = (volatile uint32_t *)timer_clo;
 	us.state = USBSER_OFF;
 	us.rx_head = us.rx_tail = 0;
+	us.bus_resets = us.setups = us.suspends = 0;
 	us.ep1_out_paused = 0;
 	/* 115200 8N1, reported to hosts that ask; the USB link ignores it. */
 	us.line_coding[0] = 0x00; us.line_coding[1] = 0xC2; us.line_coding[2] = 0x01;
@@ -568,13 +599,29 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 		return USBSER_ERR_RESET;
 	delay_us(1000);
 
+	/*
+	 * The firmware can leave the PHY set up for host mode (register 0x18 =
+	 * 0x10). The D+ pull-up then never appears, so the host does not see us
+	 * although the core looks healthy. 0x342 is the open firmware's device
+	 * mode value. It also sets register 0x15 to 0x1111 for device mode, but
+	 * on a Pi Zero v1.3 that keeps the line low, so use the host value. Set
+	 * both: a core reset or a chained PiBoot does not reset the PHY.
+	 */
+	phy_write(0x15, 0x110);
+	phy_write(0x18, 0x342);
+
 	/* Device mode regardless of the ID pin; turnaround time for the PHY width. */
 	uint32_t cfg = rd(GUSBCFG) & ~(GUSBCFG_FORCEHOST | GUSBCFG_TRDT_MASK);
 	cfg |= GUSBCFG_FORCEDEV | GUSBCFG_TRDT((cfg & GUSBCFG_PHYIF16) ? 5 : 9);
+	if (usbser_quirks & USBSER_Q_NO_TERMSEL)
+		cfg &= ~GUSBCFG_TERMSELDLPULSE;
 	wr(GUSBCFG, cfg);
 	delay_us(25000);			/* mode change takes up to 25 ms */
 	if (rd(GINTSTS) & GINTSTS_CURMOD_HOST)
 		return USBSER_ERR_HOST_MODE;
+
+	if (usbser_quirks & USBSER_Q_FORCE_SESSION)
+		wr(GOTGCTL, rd(GOTGCTL) | GOTGCTL_BVALOEN | GOTGCTL_BVALOVAL);
 
 	us.dedicated_fifos = (rd(GHWCFG4) & GHWCFG4_DEDFIFO) != 0;
 	wr(GAHBCFG, GAHBCFG_NPTXFEMPLVL);
@@ -616,8 +663,10 @@ usbser_poll(void)
 			enum_done();
 			continue;
 		}
-		if (gint & GINTSTS_USBSUSP)
+		if (gint & GINTSTS_USBSUSP) {
+			us.suspends++;
 			wr(GINTSTS, GINTSTS_USBSUSP);	/* suspend: keep state, host will resume */
+		}
 		if (gint & GINTSTS_RXFLVL) {
 			rx_packet();
 			continue;
@@ -694,6 +743,22 @@ usbser_strerror(int err)
 	case USBSER_ERR_HOST_MODE: return "core stayed in host mode";
 	default: return "unknown error";
 	}
+}
+
+void
+usbser_get_debug(struct usbser_debug *d)
+{
+	dmb();
+	d->bus_resets = us.bus_resets;
+	d->setups = us.setups;
+	d->suspends = us.suspends;
+	d->gotgctl = rd(GOTGCTL);
+	d->gusbcfg = rd(GUSBCFG);
+	d->gintsts = rd(GINTSTS);
+	d->dcfg = rd(DCFG);
+	d->dctl = rd(DCTL);
+	d->dsts = rd(DSTS);
+	dmb();
 }
 
 uint32_t

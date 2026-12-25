@@ -52,6 +52,8 @@
 #define BCM2835_PM_BASE		(BCM2835_PERIPH_BASE + 0x100000)
 #define PM_RSTC			0x1C
 #define PM_WDOG			0x24
+#define PM_USB			0x5C
+#define PM_USB_CTRLEN		(1u << 0)	/* enables the USB block */
 #define PM_PASSWORD		0x5A000000u
 #define PM_RSTC_WRCFG_MASK	0x00000030u
 #define PM_RSTC_WRCFG_FULL	0x00000020u

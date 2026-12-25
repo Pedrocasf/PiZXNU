@@ -9,22 +9,43 @@ section below.
 
 **Status:** verified on a real Pi Zero on 2026-12-18: the phase-1 LED
 heartbeat and USB console, which enumerated and showed the boot output. The
-GPIO serial port hasn't been tried on hardware. The full-kernel/ramdisk path
-has so far been verified only in QEMU.
+GPIO serial port has since been used to capture the full-kernel boot log.
+The full-kernel/ramdisk path is still being brought up on hardware.
+
+**Full-kernel hardware run (2026-12-20):** the full kernel booted through BSD
+and the BCM2835 SDHCI driver found a 32 GB card's MBR with one FAT32
+partition, but the firmware passed no ATAGS (`PiBoot ... atags 0x00000000`)
+with the `initramfs` config line, so PiBoot never received the ramdisk and
+the kernel waited for an HFS+ root. The USB console driver initialized
+(`USB serial console: waiting for host`), but the host did not enumerate the
+device (fixed on 2026-12-25, see below). The SD-card PiBoot image now embeds the HFS+ ramdisk, so PiBoot
+does not depend on the firmware passing ATAGS for it.
+
+**USB fix and thread test (2026-12-25):** on a Pi Zero v1.3 (revision 900093)
+the firmware left the USB PHY set up for host mode, so the D+ pull-up never
+appeared and the host saw nothing. `pe_usbserial.c` now writes PHY registers
+0x15 and 0x18 over MDIO before connecting. With that, PiBoot received the
+full kernel over USB and `threadtest=2` reported
+`thread self-test: ok (21 checks)` on the board. Why USB worked without this
+on 2026-12-18 and 19 is not known.
 
 ## Full kernel and HFS+ ramdisk
 
 `make sdcard-full` builds `build/sdcard-full/` with the firmware files,
-`cmdline.txt`, a `config.txt` that has
-`initramfs ramdisk.img followkernel` appended, the full PiBoot image as
-`kernel.img`, and the generated `ramdisk.img`. Copying that directory to the
-FAT32 boot partition boots the same kernel that `make test-full` verifies in
-QEMU.
+`cmdline.txt`, the base `config.txt`, and a `kernel.img` that is the full
+PiBoot image with the full XNU kernel **and the HFS+ ramdisk embedded**. The
+card does not need a separate `ramdisk.img`. The image is larger (~8.8 MB)
+because the ramdisk is inside it. On the real Pi the firmware passed no ATAGS
+(`PiBoot ... atags 0x00000000`) with both the `initramfs` and the legacy
+`ramfsfile`/`ramfsaddr` config lines, so PiBoot now carries the ramdisk
+itself.
 
-PiBoot receives the initrd through ATAG_INITRD2, copies it after the kernel,
-passes `/chosen/memory-map` `RAMDisk` to XNU, and appends `rd=md0` to the
-command line. The kernel creates `md0`, mounts the HFS+ volume read-only,
-mounts devfs on `/dev`, starts the init process, and then stops with:
+PiBoot uses the embedded ramdisk when no ATAG initrd is present, copies it
+after the kernel, passes `/chosen/memory-map` `RAMDisk` to XNU, and appends
+`rd=md0` to the command line. The normal `make full` PiBoot image (used by
+the QEMU tests) still takes its initrd through ATAG_INITRD2. The kernel
+creates `md0`, mounts the HFS+ volume read-only, mounts devfs on `/dev`,
+starts the init process, and then stops with:
 
 ```
 Process 1 exec of /sbin/launchd failed, errno 2
@@ -32,7 +53,9 @@ Process 1 exec of /sbin/launchd failed, errno 2
 
 The generated ramdisk is a minimal HFS+ volume containing only the root
 folder and `/dev`; it has no userland yet. The full kernel does not blink the
-ACT LED, so use the serial or USB console to follow it.
+ACT LED, so use the serial or USB console to follow it. `make test-sd-embedded`
+boots this embedded-ramdisk SD image in QEMU with an SD card attached
+(matching the real hardware) and checks that the kernel mounts `md0`.
 
 ## SDHCI disk
 
@@ -42,15 +65,21 @@ and `/dev/sd0`. The driver is in the full kernel image, so it is active
 whenever that kernel runs; the storage path has so far been verified in QEMU,
 not on the real board.
 
-The driver currently understands a raw whole-card filesystem. It does not
-parse an MBR/GPT partition table. That matters on a real Pi because the
-firmware needs a FAT boot partition, so the card cannot also be a raw HFS+
-volume the way the QEMU test image is. `make sdcard-full` therefore still
-uses the HFS+ ramdisk for `/`; a future partition-scheme layer will let the
-kernel find and mount an HFS+ partition on the same card.
+The driver parses the four primary MBR entries and exposes valid partitions
+as `sd0s1`–`sd0s4`. It checks offset 1024 of each partition for HFS/HFS+;
+a partition with the HFS+ signature gets `Content = Apple_HFS` and the
+default root selection can find it. This is the useful layout on a real Pi:
+an MBR card with a FAT boot partition (for the firmware) and an HFS+ root
+partition (type `0xAF`). The boot partition still needs no kernel support
+for booting; there is no FAT driver.
 
-`make test-sd` checks the raw whole-card path in QEMU with the generated
-HFS+ image attached as the SD card.
+GPT and extended/logical partitions are not supported. `make sdcard-full`
+still uses the HFS+ ramdisk for `/` because the userland side is not ready
+yet; once it is, the HFS+ partition on the card can become the root.
+
+`make test-sd` checks the raw whole-card path in QEMU, and `make test-sd-mbr`
+checks the primary-MBR partition path with a FAT partition and an HFS+
+partition.
 
 ## What you need
 
@@ -153,6 +182,44 @@ never written.
   re-enumeration.
 - Over the GPIO UART it works too (`tools/piload.py --port /dev/ttyUSB0`),
   at about 11 KB/s. `make test` exercises this path on QEMU.
+
+### Thread and user-mode test
+
+```sh
+make threadtest-image
+tools/piload --piboot build/kernel.threads.img
+```
+
+This sends a PiBoot with the full kernel, which adds `threadtest=2` to its
+command line (the real firmware may not pass `cmdline.txt`). The kernel runs
+`osfmk/arm/thread_test.c`, then stops with the consoles alive and repeats the
+result whenever the port is opened. It should end with
+`thread self-test: ok (21 checks)`. ACT LED: a short blink once a second
+means passed, 5 Hz means failed or panicked.
+
+Any panic of the full kernel now ends the same way: the panic text is
+repeated over USB, and `tools/piload` can reset the board. Without a USB
+cable the image also works copied to the card as `kernel.img`.
+
+### If USB does not connect: the diagnostic loader
+
+`make usbdiag-image` builds `build/kernel.usbdiag.img`; copy it to the card as
+`kernel.img`. Its load window never closes, and it retries the USB console
+every few seconds with a different set-up. The ACT LED repeats how far the best
+attempt got, as a number of blinks and a pause:
+
+| Blinks | Meaning |
+| --- | --- |
+| 1 | the firmware refused to power the USB block |
+| 2 | the controller did not start |
+| 3 | connected, but no USB voltage reported |
+| 4 | voltage reported, but no bus reset |
+| 5 | bus reset seen, but no request; also a data line that stays low |
+| 6 | requests seen, but not configured |
+| solid on | connected: `tools/piload` can send an image |
+
+The UART and USB logs name the set-up and dump the controller's registers.
+QEMU has no USB device mode, so there it always stops at 2.
 
 ## 2c. Serial adapter on the GPIO header (alternative)
 
