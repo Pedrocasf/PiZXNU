@@ -614,7 +614,8 @@ test_signals(void)
 		vfp_store(out);
 		for (i = 0; i < 32; i++)
 			ok &= out[i] == regs[i];
-		check(sig_count == 1 && ok, "timer signal in a loop");
+		check(sig_count == 1, "a timer signal interrupts a loop");
+		check(ok, "VFP registers survive a timer signal");
 	}
 
 	call0(SYS_pipe);
@@ -640,6 +641,87 @@ test_signals(void)
 	    "SA_RESTART restarts read");
 	call(SYS_wait4, pid, 0, 0, 0, 0, 0, 0, 0, 0, 0);
 	check(run_child(child_sigchld) == 5 << 8, "SIGCHLD says which child");
+}
+
+/* ---- commpage ---- */
+
+#define COMMPAGE	0x40000000
+#define SYS_gettimeofday 116
+
+static void child_commpage_write(void) { *(volatile u32 *)COMMPAGE = 1; }
+
+static void child_commpage_read(void)
+{
+	call1(SYS_exit, *(volatile u32 *)(COMMPAGE + 0x20) == 0x00018490 ? 5 : 6);
+}
+
+/* The steps of libSystem's __commpage_gettimeofday(); 0 if it can't say. */
+static int
+commpage_time(u32 *sec, u32 *usec)
+{
+	volatile u32 *t = (volatile u32 *)(COMMPAGE + 0x40);
+	u32 lo, hi, s, us, limit, magic, add, shift, q;
+	u64 delta;
+
+	do {
+		lo = t[0];
+		hi = t[1];
+		s = t[2];
+		us = t[3];
+		limit = t[4];
+		magic = t[6];
+		add = t[8];
+		shift = t[9];
+	} while (t[0] != lo || t[1] != hi);
+	if ((lo | hi) == 0)
+		return 0;
+	delta = now() - ((u64)hi << 32 | lo);
+	if (delta >= limit)
+		return 0;
+	q = (u32)((delta * magic) >> 32);
+	q = add ? ((((u32)delta - q) >> 1) + q) >> (shift - 1) : q >> shift;
+	*sec = s;
+	*usec = us + q;
+	return 1;
+}
+
+static void
+test_commpage(void)
+{
+	u32 s0, u0, s1 = 0, u1 = 0, s2, u2, i, good = 0, bad = 0, tv[2];
+	u64 a, b, c;
+
+	check(*(volatile u32 *)(COMMPAGE + 0x20) == 0x00018490,
+	    "commpage: CPU capabilities");
+	check(*(volatile unsigned short *)(COMMPAGE + 0x26) == 32,
+	    "commpage: cache line size");
+	check(run_child(child_commpage_read) == 5 << 8, "commpage after fork");
+	check((run_child(child_commpage_write) & 0x7f) == SIGBUS,
+	    "commpage is read-only");
+
+	/* Its clock lies between two system calls; 1.2 s crosses a second. */
+	for (i = 0; i < 1200; i++) {
+		u64 end = now() + 1000;
+
+		call2(SYS_gettimeofday, tv, 0);
+		s0 = last.r0;
+		u0 = last.r1;
+		if (commpage_time(&s1, &u1)) {
+			call2(SYS_gettimeofday, tv, 0);
+			s2 = last.r0;
+			u2 = last.r1;
+			a = (u64)s0 * 1000000 + u0;
+			b = (u64)s1 * 1000000 + u1;
+			c = (u64)s2 * 1000000 + u2;
+			if (a <= b && b <= c && u1 < 1000000)
+				good++;
+			else
+				bad++;
+		}
+		while (now() < end)
+			;
+	}
+	check(good > 1100 && bad == 0, "commpage: time of day");
 }
 
 static void
@@ -756,6 +838,7 @@ main(u32 *sp)
 	test_bsd();
 	test_vfork();
 	test_mach();
+	test_commpage();
 	test_vfp();
 	test_signals();
 	if (failures) {

@@ -29,10 +29,11 @@
 /*
  * PiZXNU: ARM CPU capability bits and commpage layout.
  *
- * The commpage address (0xFFFF4000) and the first fields' offsets are the
- * ones later public ARM xnu uses (xnu-4903 osfmk/arm/cpu_capabilities.h).
- * Whether iOS 4.2.1's libSystem expects the same offsets is not verified yet:
- * phase 5 checks them against its dyld/libSystem.
+ * The field offsets are the ones later public ARM xnu uses (xnu-4570
+ * osfmk/arm/cpu_capabilities.h), but the page is at 0x40000000, where iOS
+ * 4.2.1 has it; later releases moved it to 0xFFFF4000. Checked against the
+ * armv6 dyld and libSystem of 8C148, which read the capabilities (0x20), the
+ * memory pressure (0x30) and the time of day (0x40), and nothing else.
  */
 #ifdef	PRIVATE
 
@@ -71,7 +72,7 @@ int _NumCPUs( void )
 }
 #endif /* __ASSEMBLER__ */
 
-#define _COMM_PAGE_BASE_ADDRESS		(0xFFFF4000)	/* outside the normal map bounds */
+#define _COMM_PAGE_BASE_ADDRESS		(0x40000000)	/* just above the shared region */
 #define _COMM_PAGE_START_ADDRESS	_COMM_PAGE_BASE_ADDRESS
 #define _COMM_PAGE_AREA_LENGTH		(4096)
 #define _COMM_PAGE_AREA_USED		(4096)
@@ -101,6 +102,11 @@ int _NumCPUs( void )
 #define _COMM_PAGE_CACHE_LINESIZE	(_COMM_PAGE_START_ADDRESS+0x026)	/* uint16_t cache line size */
 #define	_COMM_PAGE_SCHED_GEN		(_COMM_PAGE_START_ADDRESS+0x028)	/* uint32_t scheduler generation number */
 #define	_COMM_PAGE_SPIN_COUNT		(_COMM_PAGE_START_ADDRESS+0x02C)	/* uint32_t max spin count for mutexes */
+#define	_COMM_PAGE_MEMORY_PRESSURE	(_COMM_PAGE_START_ADDRESS+0x030)	/* uint32_t copy of vm_memory_pressure */
+#define	_COMM_PAGE_ACTIVE_CPUS		(_COMM_PAGE_START_ADDRESS+0x034)	/* uint8_t number of active CPUs */
+#define	_COMM_PAGE_PHYSICAL_CPUS	(_COMM_PAGE_START_ADDRESS+0x035)	/* uint8_t number of physical CPUs */
+#define	_COMM_PAGE_LOGICAL_CPUS		(_COMM_PAGE_START_ADDRESS+0x036)	/* uint8_t number of logical CPUs */
+#define	_COMM_PAGE_MEMORY_SIZE		(_COMM_PAGE_START_ADDRESS+0x038)	/* uint64_t max memory size */
 #define _COMM_PAGE_TIMEOFDAY_DATA	(_COMM_PAGE_START_ADDRESS+0x040)	/* gettimeofday() data */
 
 #endif /* _ARM_CPU_CAPABILITIES_H */

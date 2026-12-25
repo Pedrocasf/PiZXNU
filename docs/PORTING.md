@@ -196,9 +196,8 @@ when phase 5 starts.
      - `pmap.h`: TTBCR.N = 1, so each user pmap has an 8 KB L1 for 0-2 GB
        and the kernel's 16 KB L1 covers 2-4 GB; nG user mappings with 8-bit
        ASIDs; 1 KB coarse L2 tables.
-     - `cpu_capabilities.h`: commpage at 0xFFFF4000 with the field offsets
-       of later ARM xnu. Whether iOS 4.2.1's libSystem uses the same
-       offsets is unverified (phase 5).
+     - `cpu_capabilities.h`: commpage at 0x40000000, as on iOS 4.2.1, with
+       the field offsets of later ARM xnu (which moved it to 0xFFFF4000).
      - `ast.h`, `sched_param.h`: empty.
    - `mach/arm/thread_status.h`: xnu-4903's kernel-private (mostly arm64)
      saved-state block removed; the public iOS thread states stay.
@@ -246,8 +245,7 @@ when phase 5 starts.
    - Assembly says `.code 32`, not `.arm`: XNU's build defines `arm` as a
      macro (`-Darm`, like `-Di386`).
    - The commpage: 1504 maps it through each task's `vm_map`, as on
-     i386/PowerPC, but on ARM 0xFFFF4000 is above the 2 GB user limit, in
-     the kernel's half. The pmap will provide it, as later ARM xnu does.
+     i386/PowerPC. That works unchanged at iOS 4.2.1's address, 0x40000000.
 
    **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
@@ -347,24 +345,30 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 60 checks of
-   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP and
-   signal handlers. All 60 passed on a real Pi Zero v1.3 the same day.
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 66 checks of
+   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP,
+   signal handlers and the commpage. All 66 passed on a real Pi Zero v1.3 the same day.
    - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
      (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
      and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
      past r0-r6 are read from sp + 28 for BSD calls; Mach traps use r8.
-   - Trap -3 is `mach_absolute_time()`. That, and the numbers of the
-     machine-dependent calls, are still to be checked against iOS 4.2.1.
+   - Trap -3 is `mach_absolute_time()`. That, the cache calls, fork's r1
+     and the signal trampoline match the libSystem of iOS 4.2.1 (8C148,
+     armv6), read from the user's own copy. No Apple file is in this repo.
    - Faults in user programs raise Mach exceptions and become signals.
    - `SCTLR.U` is now set. Without it a real ARM1176 silently rotates
      unaligned loads, which QEMU does not show; HFS+ failed to mount.
    - VFP (`osfmk/arm/vfp.c`): registers are loaded at a thread's first VFP
      instruction and saved at the next switch. FPSCR starts in RunFast mode.
    - Signal handlers: `sendsig()`/`sigreturn()` with the ucontext and mcontext
-     of the iOS SDK. How the trampoline gets its arguments (r0-r3, fifth on
-     the stack) is still to be checked against iOS 4.2.1's libSystem.
-   - Not done: the commpage, dyld, and the 32-bit MIG types mentioned above.
+     of the iOS SDK.
+   - Commpage (`osfmk/arm/commpage/commpage.c`): data only, mapped read-only at
+     0x40000000. iOS 4.2.1's dyld and libSystem read just the capabilities
+     (+0x20), memory pressure (+0x30) and time of day (+0x40).
+   - The event timer (`setPop()`) could miss a deadline: the BCM2835 timer
+     fires only when the counter equals the compare value. It now checks after
+     writing it. Under QEMU about half the runs lost a timer before that.
+   - Not done: dyld and the 32-bit MIG types mentioned above.
 
    **Thread review and self-test (2026-12-25).** `make test-threads` boots
    the full kernel with `threadtest=1`, which runs `osfmk/arm/thread_test.c`
@@ -433,8 +437,8 @@ when phase 5 starts.
      no fault fixups yet), `systemcalls.c` (`unix_syscall_return`) and
      `unix_signal.c` (`machine_exception`; `sendsig` panics and `sigreturn`
      returns EINVAL until phase 5).
-   - `osfmk/arm/commpage/commpage.c`: the commpage functions are stubs; the
-     page at 0xFFFF4000 is not populated yet.
+   - `osfmk/arm/commpage/commpage.c`: the commpage functions were stubs until
+     phase 5.
    - `osfmk/arm/arm_init.c`: the full start-up path above;
      `machine_routines.c`: `machine_conf()`/`machine_startup()`; `pcb.c`:
      `machine_set_current_thread()` points `init_thread` at
@@ -504,7 +508,7 @@ when phase 5 starts.
      kernel_map is the space from the end of the window to the early I/O
      window at 0xF0000000 (about 336 MB with 432 MB of RAM); its coarse
      tables are allocated at boot. The top megabyte holds the high vectors
-     and the commpage (`pmap_map_high_page`).
+     (`pmap_map_high_page`).
    - Coarse tables come four to a page, one page per aligned 4 MB group.
      Nesting (the shared region) shares a group's tables, so it works in
      4 MB units (`pmap_nesting_size_min`).

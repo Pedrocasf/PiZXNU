@@ -29,11 +29,9 @@
 /*
  * PiZXNU: ARM commpage interface for the kernel.
  *
- * The commpage sits at _COMM_PAGE32_BASE_ADDRESS (0xFFFF4000), in the half
- * of the address space TTBR1 translates (the kernel's), mapped user-readable.
- * 1504's vm_shared_region.c maps commpages through each task's vm_map, as on
- * i386/PowerPC; on ARM that address is above the user map's limit, so the
- * pmap will provide it instead (osfmk/arm/commpage/commpage.c, phase 3).
+ * The commpage is an ordinary page that vm_commpage_enter() maps read-only
+ * into every task at _COMM_PAGE32_BASE_ADDRESS, as on i386. The kernel writes
+ * it through its own mapping.
  */
 #ifndef _ARM_COMMPAGE_H
 #define _ARM_COMMPAGE_H
@@ -43,9 +41,10 @@
 
 extern	char	*commPagePtr32;		/* kernel virtual address of the commpage */
 
+extern	void	commpage_populate(void);
 extern	void	commpage_set_timestamp(uint64_t abstime, uint64_t secs, uint32_t ticks_per_sec);
 #define	commpage_disable_timestamp()	commpage_set_timestamp(0, 0, 0)
-#define	commpage_set_memory_pressure(pressure)
+extern	void	commpage_set_memory_pressure(unsigned int pressure);
 extern	void	commpage_set_spin_count(unsigned int count);
 
 #endif	/* __ASSEMBLER__ */

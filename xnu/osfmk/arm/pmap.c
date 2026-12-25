@@ -39,7 +39,7 @@
  *	window end-0xEFFFF000	kernel_map (pmap_enter'ed pages); all its
  *				coarse tables are allocated at boot
  *	0xF0000000-0xF0FFFFFF	early I/O window (start.s)
- *	0xFFF00000-0xFFFFFFFF	vectors (0xFFFF0000) and commpage (0xFFFF4000)
+ *	0xFFF00000-0xFFFFFFFF	vectors (0xFFFF0000)
  *	Kernel addresses go through TTBR1: the boot table, arm_bootpt.
  *
  * Page tables are reached through the RAM window (phystokv). Coarse
@@ -1071,7 +1071,7 @@ static void
 pmap_clip_range(pmap_t pmap, vm_map_offset_t s, vm_map_offset_t e,
     vm_offset_t *sp, vm_offset_t *ep)
 {
-	/* The kernel stops below the top megabyte (vectors, commpage). */
+	/* The kernel stops below the top megabyte (vectors). */
 	vm_map_offset_t limit = (pmap == kernel_pmap) ? ARM_HIGH_MB : ARM_USER_VA_LIMIT;
 
 	if (e > limit)
@@ -1526,7 +1526,7 @@ pmap_adjust_unnest_parameters(pmap_t p, vm_map_offset_t *s, vm_map_offset_t *e)
 	return changed;
 }
 
-/* ---- the top megabyte: vectors and commpage ---- */
+/* ---- the top megabyte: vectors ---- */
 
 void
 pmap_map_high_page(vm_offset_t va, ppnum_t pn, boolean_t user_ro)

@@ -31,8 +31,8 @@
  *
  *  - TTBCR.N = 1 splits translation: TTBR0 covers 0-2 GB (user space, as on
  *    iOS) with an 8 KB first-level table per user pmap; TTBR1 covers 2-4 GB
- *    with the kernel's 16 KB table (kernel at 0xC0000000, I/O, the commpage
- *    at 0xFFFF4000).
+ *    with the kernel's 16 KB table (kernel at 0xC0000000, I/O, the vectors
+ *    at 0xFFFF0000).
  *  - User mappings are non-global (nG) and tagged with the pmap's 8-bit ASID,
  *    so switching address spaces needs no TLB flush.
  *  - Second-level tables are 1 KB coarse tables (256 x 4 KB pages), four to
@@ -160,7 +160,7 @@ extern boolean_t	pmap_valid_page(ppnum_t pn);
 extern kern_return_t	arm_fast_fault(pmap_t pmap, vm_map_offset_t va,
 				       vm_prot_t fault_type, boolean_t from_user);
 
-/* Global pages in the top megabyte: vectors (0xFFFF0000), commpage. */
+/* Global pages in the top megabyte: vectors (0xFFFF0000). */
 extern void		pmap_map_high_page(vm_offset_t va, ppnum_t pn, boolean_t user_ro);
 extern void		pmap_disable_NX(pmap_t pmap);
 
