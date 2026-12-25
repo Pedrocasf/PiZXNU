@@ -12,6 +12,8 @@
 #                reaches BSD init
 #   make test-threads  boot it with threadtest=1: context switches, kernel
 #                preemption and user-mode code (osfmk/arm/thread_test.c)
+#   make threadtest-image  build/kernel.threads.img: the same test for a real Pi;
+#                run it with tools/piload --piboot build/kernel.threads.img
 #   make test-sd    boot it with the HFS+ image as a raw SD card and check that
 #                the SDHCI driver mounts it as sd0
 #   make test-sd-mbr  boot it with an MBR disk whose second primary partition is
@@ -73,7 +75,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads threadtest-image test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -156,6 +158,19 @@ $(SD_KERNEL_IMG): $(SD_PIBOOT_ELF)
 
 test-full: full $(RAMDISK_IMG)
 	boot/qemu-full.sh
+
+$(BUILD)/piboot/main_threads.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EXTRA_ARGS='" threadtest=2"' -c $< -o $@
+
+$(BUILD)/piboot_threads.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_threads.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.threads.img: $(BUILD)/piboot_threads.elf
+	llvm-objcopy -O binary $< $@
+
+threadtest-image: full
+	$(MAKE) $(BUILD)/kernel.threads.img
 
 test-threads: full $(RAMDISK_IMG)
 	boot/qemu-threads.sh

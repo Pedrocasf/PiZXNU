@@ -175,6 +175,24 @@ never written.
 - Over the GPIO UART it works too (`tools/piload.py --port /dev/ttyUSB0`),
   at about 11 KB/s. `make test` exercises this path on QEMU.
 
+### Thread and user-mode test
+
+```sh
+make threadtest-image
+tools/piload --piboot build/kernel.threads.img
+```
+
+This sends a PiBoot with the full kernel, which adds `threadtest=2` to its
+command line (the real firmware may not pass `cmdline.txt`). The kernel runs
+`osfmk/arm/thread_test.c`, then stops with the consoles alive and repeats the
+result whenever the port is opened. It should end with
+`thread self-test: ok (21 checks)`. ACT LED: a short blink once a second
+means passed, 5 Hz means failed or panicked.
+
+Any panic of the full kernel now ends the same way: the panic text is
+repeated over USB, and `tools/piload` can reset the board. Without a USB
+cable the image also works copied to the card as `kernel.img`.
+
 ## 2c. Serial adapter on the GPIO header (alternative)
 
 Using the 40-pin header, with pin 1 the corner pin next to the SD card slot:

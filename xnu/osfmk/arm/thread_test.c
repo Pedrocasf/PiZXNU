@@ -30,6 +30,7 @@
  * PiZXNU: self-test for threads, context switching and the return to user
  * mode. kernel_bootstrap_thread() runs it when the boot argument
  * "threadtest=1" is given (boot/qemu-threads.sh), just before bsd_init().
+ * "threadtest=2" stops there with the consoles alive, for the real Pi.
  * It covers what a boot without a launchd never does: kernel preemption,
  * stack handoff between continuations, and running code in user mode.
  */
@@ -57,17 +58,20 @@
 #include <arm/thread.h>
 #include <arm/pmap.h>
 
-extern void	arm_thread_selftest(void);
+extern void	arm_thread_selftest(boolean_t hold);
+extern void	arm_console_hold(boolean_t ok, const char *msg) __attribute__((noreturn));
 extern kern_return_t task_create_internal(task_t, boolean_t, boolean_t, task_t *);
 
 static int	checks, failures;
+static const char	*first_failure;
 
 static void
 check(boolean_t ok, const char *what)
 {
 	checks++;
 	if (!ok) {
-		failures++;
+		if (failures++ == 0)
+			first_failure = what;
 		kprintf("thread self-test: FAILED check %d: %s\n", checks, what);
 	}
 }
@@ -391,8 +395,9 @@ user_test(void)
 /* ---- the lot ---- */
 
 void
-arm_thread_selftest(void)
+arm_thread_selftest(boolean_t hold)
 {
+	static char result[80];
 	volatile uint32_t word = 1;
 	uint32_t v, strex_failed;
 	uint64_t t0;
@@ -435,7 +440,12 @@ arm_thread_selftest(void)
 
 	kprintf("thread self-test: woke after %d us, %d handoffs\n", (int)t0, cont_handoffs);
 	if (failures)
-		kprintf("thread self-test: FAILED %d of %d checks\n", failures, checks);
+		snprintf(result, sizeof(result),
+		    "thread self-test: FAILED %d of %d checks (first: %s)",
+		    failures, checks, first_failure);
 	else
-		kprintf("thread self-test: ok (%d checks)\n", checks);
+		snprintf(result, sizeof(result), "thread self-test: ok (%d checks)", checks);
+	kprintf("%s\n", result);
+	if (hold)
+		arm_console_hold(failures == 0, result);
 }

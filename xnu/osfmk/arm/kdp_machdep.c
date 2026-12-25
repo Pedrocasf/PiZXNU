@@ -51,7 +51,14 @@ extern int kern_dump(void);
 void
 Debugger(const char *message)
 {
+	extern const char *panicstr;
+	extern char debug_buf[];
+	extern void arm_console_hold(boolean_t, const char *) __attribute__((noreturn));
+
 	printf("Debugger(%s)\n", message ? message : "");
+	/* A panic ends here, with the panic log readable over USB. */
+	if (panicstr != NULL)
+		arm_console_hold(FALSE, debug_buf);
 }
 
 void

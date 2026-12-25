@@ -234,6 +234,12 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	ba->deviceTreeLength = dt_len;
 	char cmdline[BOOT_LINE_LENGTH];
 	strlcpy_(cmdline, cmd ? cmd : "debug=0x8 serial=3", sizeof(cmdline));
+#ifdef PIBOOT_EXTRA_ARGS
+	/* A test image: the firmware may not pass cmdline.txt at all. */
+	if (strlen(cmdline) + strlen(PIBOOT_EXTRA_ARGS) >= sizeof(cmdline))
+		panic("command line too long for the extra arguments");
+	strlcat_(cmdline, PIBOOT_EXTRA_ARGS, sizeof(cmdline));
+#endif
 	if (ramdisk_size &&
 	    !cmdline_has_key(cmdline, "rd") && !cmdline_has_key(cmdline, "rootdev")) {
 		if (strlen(cmdline) + strlen(" rd=md0") >= sizeof(cmdline))

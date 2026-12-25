@@ -25,6 +25,7 @@ osfmk/arm/cpu.c			standard
 osfmk/arm/machine_routines.c	standard
 osfmk/arm/pcb.c		standard
 osfmk/arm/thread_test.c		standard
+osfmk/arm/console_hold.c	standard
 osfmk/arm/trap.c		standard
 osfmk/arm/cswitch.s		standard
 osfmk/arm/vectors.s		standard
