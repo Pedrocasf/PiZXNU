@@ -237,7 +237,14 @@ arm_kernel_entry:
 	mov	r0, sp
 	bl	_arm_dispatch_exception
 
-	/* Restore the full kernel state and return to the interrupted PC. */
+	/*
+	 * Restore the full kernel state and return to the interrupted PC.
+	 * The handler may have run with interrupts on. clrex: the interrupted
+	 * code may be between LDREX and STREX, and other threads or handlers
+	 * may have changed the word since; its STREX has to fail.
+	 */
+	cpsid	if
+	clrex
 	ldr	r0, [sp, #SS_CPSR]
 	msr	spsr_cxsf, r0
 	ldmia	sp, {r0-r14, pc}^

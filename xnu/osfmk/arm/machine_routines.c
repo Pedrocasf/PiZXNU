@@ -166,11 +166,13 @@ void
 machine_idle(void)
 {
 	/*
-	 * Wait for an interrupt with IRQs enabled, as the Intel port does
-	 * with "sti; hlt". The scheduler calls splsched() again on return.
+	 * Called with IRQs off. Wait first, then let the interrupt in: WFI
+	 * also wakes for a masked IRQ, while enabling first would lose one
+	 * that arrives just before the WFI. The DSB drains the write buffer.
 	 */
+	__asm__ volatile("mcr p15, 0, %0, c7, c10, 4\n\t"
+	    "mcr p15, 0, %0, c7, c0, 4" :: "r"(0) : "memory");
 	ml_set_interrupts_enabled(TRUE);
-	__asm__ volatile("mcr p15, 0, %0, c7, c0, 4" :: "r"(0) : "memory");
 }
 
 thread_t

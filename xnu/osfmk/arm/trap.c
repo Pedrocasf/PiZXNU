@@ -93,13 +93,22 @@ read_ifsr(void)
 	return v;
 }
 
-static inline uint32_t
-read_ifar(void)
+/*
+ * Faults the VM can resolve: translation, access flag and permission. The
+ * others (alignment, debug, external aborts) would come back forever if
+ * vm_fault() found the page present and we retried the instruction.
+ */
+static boolean_t
+fault_is_vm(uint32_t fsr)
 {
-	uint32_t v;
-
-	__asm__ volatile("mrc p15, 0, %0, c6, c0, 1" : "=r"(v));
-	return v;
+	switch (((fsr >> 6) & 0x10) | (fsr & 0xf)) {	/* FS[4], FS[3:0] */
+	case 0x5: case 0x7:	/* translation: section, page */
+	case 0x3: case 0x6:	/* access flag */
+	case 0xd: case 0xf:	/* permission */
+		return TRUE;
+	default:
+		return FALSE;
+	}
 }
 
 static boolean_t
@@ -137,23 +146,37 @@ sleh_abort(arm_saved_state_t *state, int type)
 		prot = (fsr & (1u << 11)) ? (VM_PROT_READ | VM_PROT_WRITE) :
 		    VM_PROT_READ;
 	} else {
+		/*
+		 * On the ARM1176, c6,c0,1 is the watchpoint FAR, not the
+		 * instruction FAR; the saved pc is the faulting address.
+		 */
 		fsr = read_ifsr();
-		far = read_ifar();
+		far = state->pc;
 		prot = VM_PROT_EXECUTE;
 	}
 	state->fsr = fsr;
 	state->far = far;
 	va = trunc_page(far);
+
+	/*
+	 * The fault registers are read, so interrupts can come back on if the
+	 * faulting code had them on: vm_fault() may take long or block.
+	 */
+	if ((state->cpsr & 0x80) == 0)
+		ml_set_interrupts_enabled(TRUE);
+
 	if (saved_state_is_user(state)) {
 		thread_t cur = current_thread();
-		vm_map_t map = cur->task->map;
+		vm_map_t map = cur->map;
 		pmap_t pmap = map->pmap;
 
-		if (arm_fast_fault(pmap, va, prot, TRUE) == KERN_SUCCESS)
-			return;
-		if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
-		    0) == KERN_SUCCESS)
-			return;
+		if (fault_is_vm(fsr)) {
+			if (arm_fast_fault(pmap, va, prot, TRUE) == KERN_SUCCESS)
+				return;
+			if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
+			    0) == KERN_SUCCESS)
+				return;
+		}
 
 		arm_saved_state_t *upcb = cur->machine.upcb;
 		kprintf("USER ABORT: pc %08x far %08x fsr %08x cpsr %08x lr %08x sp %08x\n",
@@ -172,9 +195,21 @@ sleh_abort(arm_saved_state_t *state, int type)
 		uint32_t fp;
 		int i;
 
-		if (vm_fault(kernel_map, va, prot, FALSE, THREAD_UNINT, NULL,
-		    0) == KERN_SUCCESS)
-			return;
+		/*
+		 * A user address: copyin/copyout, whose page went away (or had
+		 * its referenced/modified state cleared) after it was faulted in.
+		 */
+		vm_map_t map = (va < ARM_USER_VA_LIMIT) ? current_thread()->map :
+		    kernel_map;
+
+		if (fault_is_vm(fsr)) {
+			if (map != kernel_map &&
+			    arm_fast_fault(map->pmap, va, prot, FALSE) == KERN_SUCCESS)
+				return;
+			if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
+			    0) == KERN_SUCCESS)
+				return;
+		}
 
 		fp = state->r[7];
 		kprintf("ABORT: pc %08x far %08x fsr %08x cpsr %08x lr %08x sp %08x\n",
@@ -207,6 +242,15 @@ sleh_irq(arm_saved_state_t *state)
 		rtclock_intr();
 
 	cpu->cpu_interrupt_level--;
+
+	/*
+	 * Kernel preemption, as on Intel and PowerPC: an urgent AST raised by
+	 * this interrupt switches threads now, unless the interrupted code
+	 * disabled preemption (then _enable_preemption() takes it).
+	 */
+	if (!saved_state_is_user(state) && cpu->cpu_interrupt_level == 0 &&
+	    get_preemption_level() == 0 && (*ast_pending() & AST_URGENT))
+		ast_taken(AST_PREEMPTION, FALSE);
 }
 
 void
@@ -257,10 +301,15 @@ arm_dispatch_exception(arm_saved_state_t *state)
 void
 arm_exception_check_ast(void)
 {
-	ast_t *myast = ast_pending();
-
-	while (*myast != AST_NONE)
+	/*
+	 * Test with interrupts off, and leave them off, so an AST raised after
+	 * the last test is an interrupt still pending when user mode resumes.
+	 */
+	ml_set_interrupts_enabled(FALSE);
+	while (*ast_pending() != AST_NONE) {
 		ast_taken(AST_ALL, TRUE);
+		ml_set_interrupts_enabled(FALSE);
+	}
 }
 
 void

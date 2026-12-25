@@ -346,6 +346,30 @@ when phase 5 starts.
    - Object-name note: the vector file is `vectors.s`, not `exception.s`,
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
+   **Thread review and self-test (2026-12-25).** `make test-threads` boots
+   the full kernel with `threadtest=1`, which runs `osfmk/arm/thread_test.c`
+   just before `bsd_init()`: 21 checks of blocking switches, continuations
+   and stack handoff, kernel preemption, and ARM and Thumb code running in
+   user mode in two tasks. An ordinary boot has no launchd, so it never
+   entered user mode. Fixed along the way:
+   - Prefetch aborts read the watchpoint FAR (c6,c0,1) as the fault address;
+     the first user instruction would have panicked. The saved pc is used.
+   - `thread_set_state()` stored any CPSR, so user code could ask to return
+     in SVC mode. Only the flags and Thumb bit are taken now.
+   - An interrupt in kernel mode did not take an urgent AST, so a busy kernel
+     thread could not be preempted.
+   - Alignment and external aborts were retried forever when `vm_fault()`
+     found the page present; they now reach the panic.
+   - Aborts ran `vm_fault()` with interrupts off, and a kernel-mode fault on
+     a user address (copyin/copyout) looked in `kernel_map`.
+   - Exception returns do CLREX. The test does not isolate this one: other
+     atomics in the interrupt path hide its absence.
+   - `machine_idle()` could sleep through an interrupt taken just before
+     WFI; an AST could be missed on the way to user mode; workqueue and
+     pthread entry points in Thumb state were started in ARM state.
+   Not done: VFP registers are not switched (user VFP instructions panic),
+   and `svc` and unresolved user faults panic until phase 5.
+
    **Status (2026-12-19, kernel link): the full `mach_kernel` links and boots to
    BSD init.** All 364 machine-dependent symbols are resolved;
    `tools/xnu-make` produces `build/xnu/obj/DEVELOPMENT_ARM_BCM2835/mach_kernel`
