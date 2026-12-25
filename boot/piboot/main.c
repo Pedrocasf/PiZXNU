@@ -216,6 +216,21 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 		next_phys = ramdisk_phys + ramdisk_size;
 	}
 
+	char cmdline[BOOT_LINE_LENGTH];
+	strlcpy_(cmdline, cmd ? cmd : "debug=0x8 serial=3", sizeof(cmdline));
+#ifdef PIBOOT_EXTRA_ARGS
+	/* The firmware may not pass cmdline.txt at all. */
+	if (strlen(cmdline) + strlen(PIBOOT_EXTRA_ARGS) >= sizeof(cmdline))
+		panic("command line too long for the extra arguments");
+	strlcat_(cmdline, PIBOOT_EXTRA_ARGS, sizeof(cmdline));
+#endif
+	if (ramdisk_size &&
+	    !cmdline_has_key(cmdline, "rd") && !cmdline_has_key(cmdline, "rootdev")) {
+		if (strlen(cmdline) + strlen(" rd=md0") >= sizeof(cmdline))
+			panic("command line too long for rd=md0");
+		strlcat_(cmdline, " rd=md0", sizeof(cmdline));
+	}
+
 	uint32_t dt_phys = round_page(next_phys);
 	if (dt_phys > phys_limit ||
 	    phys_limit - dt_phys < 64 * 1024 + PIBOOT_LOG_SIZE)
@@ -224,7 +239,7 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	uint32_t dt_len = devtree_build((void *)dt_phys, 64 * 1024 + PIBOOT_LOG_SIZE, KERNEL_PHYS_BASE,
 					mem_base + mem_size - KERNEL_PHYS_BASE, rev,
 					ramdisk_phys, ramdisk_size,
-					piboot_log, piboot_log_len);
+					piboot_log, piboot_log_len, cmdline);
 	uint32_t ba_phys = round_page(dt_phys + dt_len);
 	if (ba_phys > phys_limit || phys_limit - ba_phys < sizeof(boot_args))
 		panic("not enough room for boot_args");
@@ -240,20 +255,6 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	ba->machineType = kBootMachineBCM2835;
 	ba->deviceTreeP = (void *)(dt_phys - KERNEL_PHYS_BASE + ARM_KERNEL_VIRT_BASE);
 	ba->deviceTreeLength = dt_len;
-	char cmdline[BOOT_LINE_LENGTH];
-	strlcpy_(cmdline, cmd ? cmd : "debug=0x8 serial=3", sizeof(cmdline));
-#ifdef PIBOOT_EXTRA_ARGS
-	/* A test image: the firmware may not pass cmdline.txt at all. */
-	if (strlen(cmdline) + strlen(PIBOOT_EXTRA_ARGS) >= sizeof(cmdline))
-		panic("command line too long for the extra arguments");
-	strlcat_(cmdline, PIBOOT_EXTRA_ARGS, sizeof(cmdline));
-#endif
-	if (ramdisk_size &&
-	    !cmdline_has_key(cmdline, "rd") && !cmdline_has_key(cmdline, "rootdev")) {
-		if (strlen(cmdline) + strlen(" rd=md0") >= sizeof(cmdline))
-			panic("command line too long for rd=md0");
-		strlcat_(cmdline, " rd=md0", sizeof(cmdline));
-	}
 	strlcpy_(ba->CommandLine, cmdline, BOOT_LINE_LENGTH);
 
 	printf("Device tree %p (%u bytes), boot_args %p, top of kernel data %p\n",

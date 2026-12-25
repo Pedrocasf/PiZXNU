@@ -196,9 +196,8 @@ when phase 5 starts.
      - `pmap.h`: TTBCR.N = 1, so each user pmap has an 8 KB L1 for 0-2 GB
        and the kernel's 16 KB L1 covers 2-4 GB; nG user mappings with 8-bit
        ASIDs; 1 KB coarse L2 tables.
-     - `cpu_capabilities.h`: commpage at 0xFFFF4000 with the field offsets
-       of later ARM xnu. Whether iOS 4.2.1's libSystem uses the same
-       offsets is unverified (phase 5).
+     - `cpu_capabilities.h`: commpage at 0x40000000, as on iOS 4.2.1, with
+       the field offsets of later ARM xnu (which moved it to 0xFFFF4000).
      - `ast.h`, `sched_param.h`: empty.
    - `mach/arm/thread_status.h`: xnu-4903's kernel-private (mostly arm64)
      saved-state block removed; the public iOS thread states stay.
@@ -230,10 +229,10 @@ when phase 5 starts.
      arguments in r0-r5 as later ARM xnu does, stack hint 0x2FE00000 below
      iOS's shared cache at 0x30000000; both to check against iOS 4.2.1 in
      phase 5).
-   - System calls: Apple's `__arm__` path in `makesyscalls.sh` already
-     uses no argument munging (Darwin ARM aligns 64-bit values to 4 bytes,
-     so the argument structs match the user's words); it lacked a NULL for
-     `munge_wwwwwwll`.
+   - System calls: 1504's `makesyscalls.sh` has an `__arm__` path without
+     argument munging. That cannot work here: `user_addr_t` is 64 bits wide
+     in this kernel, so the argument structs do not match the user's words.
+     It is removed; ARM uses mungers (`bsd/dev/arm/munge.c`), as Intel does.
    - `mach/arm/vm_types.h`: `vm_map_*` and `mach_vm_*` are 64-bit inside
      the kernel, as on 1504's 32-bit i386 kernel, because 1504's shared code
      assumes so. **Phase 5:** the iOS SDK makes `mach_vm_address_t` 32-bit
@@ -246,8 +245,7 @@ when phase 5 starts.
    - Assembly says `.code 32`, not `.arm`: XNU's build defines `arm` as a
      macro (`-Darm`, like `-Di386`).
    - The commpage: 1504 maps it through each task's `vm_map`, as on
-     i386/PowerPC, but on ARM 0xFFFF4000 is above the 2 GB user limit, in
-     the kernel's half. The pmap will provide it, as later ARM xnu does.
+     i386/PowerPC. That works unchanged at iOS 4.2.1's address, 0x40000000.
 
    **The link needed 364 machine-dependent symbols**, which are the
    implementation work of phases 3 and 4 (`tools/xnu-make -k` leaves the
@@ -334,7 +332,7 @@ when phase 5 starts.
      BCM2835 system-timer interrupt through rtclock_intr(). ASTs are taken
      on the way out (`arm_exception_check_ast`), which is the kernel
      preemption point. `thread_syscall_return` stores r0 and returns.
-     SWI and undefined instructions panic until phase 5's syscall and VFP
+     (Before phase 5) SWI and undefined instructions panicked until the syscall and VFP
      work.
    - `osfmk/arm/pcb.c`: machine_thread_create/destroy/state get/set for
      ARM_THREAD_STATE, ARM_VFP_STATE and ARM_EXCEPTION_STATE,
@@ -346,9 +344,38 @@ when phase 5 starts.
    - Object-name note: the vector file is `vectors.s`, not `exception.s`,
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
+   **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 81 checks of
+   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP,
+   signal handlers, the commpage and the display. All 81 passed on a real Pi
+   Zero v1.3 the same day. The test leaves a pattern on the screen: red,
+   green, blue and white bars, dark on the left, in a white frame. In QEMU
+   every pixel of it is compared.
+   - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
+     (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
+     and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
+     past r0-r6 are read from sp + 28 for BSD calls; Mach traps use r8.
+   - Trap -3 is `mach_absolute_time()`. That, the cache calls, fork's r1
+     and the signal trampoline match the libSystem of iOS 4.2.1 (8C148,
+     armv6), read from the user's own copy. No Apple file is in this repo.
+   - Faults in user programs raise Mach exceptions and become signals.
+   - `SCTLR.U` is now set. Without it a real ARM1176 silently rotates
+     unaligned loads, which QEMU does not show; HFS+ failed to mount.
+   - VFP (`osfmk/arm/vfp.c`): registers are loaded at a thread's first VFP
+     instruction and saved at the next switch. FPSCR starts in RunFast mode.
+   - Signal handlers: `sendsig()`/`sigreturn()` with the ucontext and mcontext
+     of the iOS SDK.
+   - Commpage (`osfmk/arm/commpage/commpage.c`): data only, mapped read-only at
+     0x40000000. iOS 4.2.1's dyld and libSystem read just the capabilities
+     (+0x20), memory pressure (+0x30) and time of day (+0x40).
+   - The event timer (`setPop()`) could miss a deadline: the BCM2835 timer
+     fires only when the counter equals the compare value. It now checks after
+     writing it. Under QEMU about half the runs lost a timer before that.
+   - Not done: dyld and the 32-bit MIG types mentioned above.
+
    **Thread review and self-test (2026-12-25).** `make test-threads` boots
    the full kernel with `threadtest=1`, which runs `osfmk/arm/thread_test.c`
-   just before `bsd_init()`: 21 checks of blocking switches, continuations
+   just before `bsd_init()`: 22 checks of blocking switches, continuations
    and stack handoff, kernel preemption, and ARM and Thumb code running in
    user mode in two tasks. An ordinary boot has no launchd, so it never
    entered user mode. Fixed along the way:
@@ -413,8 +440,8 @@ when phase 5 starts.
      no fault fixups yet), `systemcalls.c` (`unix_syscall_return`) and
      `unix_signal.c` (`machine_exception`; `sendsig` panics and `sigreturn`
      returns EINVAL until phase 5).
-   - `osfmk/arm/commpage/commpage.c`: the commpage functions are stubs; the
-     page at 0xFFFF4000 is not populated yet.
+   - `osfmk/arm/commpage/commpage.c`: the commpage functions were stubs until
+     phase 5.
    - `osfmk/arm/arm_init.c`: the full start-up path above;
      `machine_routines.c`: `machine_conf()`/`machine_startup()`; `pcb.c`:
      `machine_set_current_thread()` points `init_thread` at
@@ -484,7 +511,7 @@ when phase 5 starts.
      kernel_map is the space from the end of the window to the early I/O
      window at 0xF0000000 (about 336 MB with 432 MB of RAM); its coarse
      tables are allocated at boot. The top megabyte holds the high vectors
-     and the commpage (`pmap_map_high_page`).
+     (`pmap_map_high_page`).
    - Coarse tables come four to a page, one page per aligned 4 MB group.
      Nesting (the shared region) shares a group's tables, so it works in
      4 MB units (`pmap_nesting_size_min`).
@@ -600,16 +627,16 @@ when phase 5 starts.
      capacities and does PIO transfers with CMD17/18/24/25; multi-block
      transfers use auto CMD12. Register accesses are aligned 32-bit words with
      the BCM2835 two-SD-clock write delay.
-   - The card is exposed as BSD `sd0` through a `bdevsw` entry with
+   - The card is exposed as BSD `disk0` through a `bdevsw` entry with
      `DKIOCGET/SETBLOCKSIZE`, block-count, physical-block-size, writability
      and transfer-limit ioctls. A minimal `IOMedia` service carries `BSD
      Name`/`BSD Major`/`BSD Minor`, `Content = Apple_HFS` when the raw
      HFS/HFS+/HFSX signature is at offset 1024, and size/block-size
-     properties, so `IOFindBSDRoot()` can find it. `/dev/sd0` is made by the
+     properties, so `IOFindBSDRoot()` can find it. `/dev/disk0` is made by the
      `bcm2835_sdhci_devfs_init` pseudo-device hook after VFS init, because
      the IOKit driver starts before devfs is ready.
    - The driver reads the four primary MBR entries from sector 0 and
-     exposes each valid partition as `sd0s1`–`sd0s4` (child `IOMedia` plus
+     exposes each valid partition as `disk0s1`–`disk0s4` (child `IOMedia` plus
      BSD minor 1–4, with `Base` and `Size`). It checks offset 1024 of each
      partition for the HFS/HFS+/HFSX signature and sets
      `Content = Apple_HFS` on that partition; the whole-disk media has
@@ -617,20 +644,21 @@ when phase 5 starts.
      now implements the family-specific `Content`/`Whole`/`Leaf` matching,
      which `IOFindBSDRoot()`'s default `Content = Apple_HFS` wait relies on.
    - `make test-sd` boots the full kernel with the HFS+ image attached as a
-     raw SD card, no initrd, and `rd=sd0`. It checks the driver's card
-     summary, `/dev/sd0`, the IOMedia boot-device path, `BSD root: sd0` and
+     raw SD card, no initrd, and `rd=disk0`. It checks the driver's card
+     summary, `/dev/disk0`, the IOMedia boot-device path, `BSD root: disk0` and
      the expected launchd failure. The raw whole-disk path was also tested
      with a sparse 4 GiB SDHC image.
    - `make test-sd-mbr` wraps the HFS+ image in an MBR disk with a FAT
      partition and an HFS+ partition, boots with no `rd=`, and checks that
-     the driver finds `sd0s2` through `Content = Apple_HFS`, creates
-     `/dev/sd0s2`, and mounts it as the root. Both tests end at the expected
+     the driver finds `disk0s2` through `Content = Apple_HFS`, creates
+     `/dev/disk0s2`, and mounts it as the root. Both tests end at the expected
      launchd failure, and a temporary read/write-readback self-test passed
      for SDSC and SDHC.
-   - Limitations: primary MBR partitions only (`sd0s1`–`sd0s4`); GPT and
+   - Limitations: primary MBR partitions only (`disk0s1`–`disk0s4`); GPT and
      extended/logical partitions are not supported. The bus is 1-bit, I/O is
      PIO rather than DMA, there is no card-detect interrupt or removal
-     handling, and the read-only root mount does not exercise writes. The
+     handling. A microSD card has no write-protect switch, so the driver
+     always treats it as writable. The
      BCM2835's separate SDHOST controller is still unused. On a real Pi,
      `make sdcard-full` still boots the HFS+ ramdisk until userland exists;
      there is no FAT driver for the card's boot partition.
@@ -641,10 +669,63 @@ when phase 5 starts.
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.
+   - iOS 4.2.1's own dyld and launchd run in QEMU from the user's system
+     image (`boot/qemu-ios.sh`, image made by `tools/make-ios-sd.py`; neither
+     the image nor anything in it belongs in this repository). dyld maps the
+     shared cache, launchd starts launchctl, `fsck_hfs` checks both volumes,
+     `/private/var` is mounted read-write, and launchd starts the services in
+     `/System/Library/LaunchDaemons`, SpringBoard among them. The same runs on
+     a real Pi Zero from its SD card (docs/REAL_HARDWARE.md).
+   - Before iOS 5 the `mach_vm_*` types are 32-bit in MIG messages, and
+     `shared_region_map_np` takes 32-bit mappings; the kernel converts both.
+   - iOS expects its volumes at `/dev/disk0s1` and `/dev/disk0s2`, and fsck
+     uses the raw devices, so the SD driver provides `disk0` and `rdisk0`.
+     Writing through `rdisk0` has not been tested.
+   - `bcopy()` has to handle overlapping areas. It did not, which corrupted
+     HFS catalog nodes on the first real write to a volume.
+   - Boot argument `systrace=1` logs every system call and user exception,
+     `systrace=2` also Mach traps; `tools/systrace.py` adds the names.
+   - iOS chooses its settings by device, and a system image only has those of
+     the device it was made for. The boot argument `iosdev=<board>,<model>`
+     (`iosdev=N72AP,iPod2,1` for the iPod touch 2G image) makes PiBoot put
+     that name first in the device tree; without it the board is
+     `RaspberryPi,Zero`. `boot/qemu-ios.sh` passes it.
+   - configd needs `SystemPowerProfileOverrideDict` (or
+     `SystemPowerProfiles`) on `IOPMrootDomain`: without them it changes a
+     read-only dictionary and crashes. The platform expert publishes one with
+     all sleep timers off.
+   - With `systrace`, crashes and `kill()` also log the user call chain
+     ("SC! ... stack"), and "SX" lines tell how each process ended.
+     `IOS_SD_WRITE=1` keeps what iOS writes, such as its crash reports; use it
+     on a copy of the image.
+   - SpringBoard runs and shows its activation screen ("connect to iTunes")
+     about 70 s after the start in QEMU; `IOS_SCREEN="50 74" boot/qemu-ios.sh`
+     saves the screen at those times.
+   - iOS has two system calls 1504.15.3 lacks, `pid_hibernate` (434) and
+     `pid_shutdown_sockets` (435). All others it calls have a number here.
+   - Our MIG gives back every port argument without looking whether there is
+     one, so `ipc_port_release_send()` does.
+   - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
+     `sysctl` and `proc_info` requests return `ENOTSUP`. There is no touch
+     input, so nobody can use what is on the screen.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
-   primary MBR partition support; SDHOST, USB (DWC OTG), framebuffer through
-   the mailbox, and input remain.
-   iOS's own drivers (IOMobileFramebuffer, multitouch, and so on) need
+   primary MBR partition support; SDHOST, USB (DWC OTG) and input remain.
+   - **Display** (`iokit/Drivers/graphics/drvBCM2835Display`). iOS draws with
+     its own window server, in software if there is no graphics chip, and
+     needs two services from the kernel. `IOCoreSurfaceRoot` hands out
+     pictures (IOSurface): numbered memory that several processes and the
+     display share. `AppleM2CLCD`, an IOMobileFramebuffer, shows them and
+     tells when a frame begins. Apple published neither; selectors and
+     structures were worked out from the calls iOS makes.
+   - `AppleM2CLCD` and not `AppleH1CLCD` or `AppleCLCD`: that is the display
+     whose window server falls back to drawing in software.
+   - iOS sees 320x480. The firmware's framebuffer has the shape of the
+     connected screen, with ours in the middle, and scales it. Pictures are
+     copied into it when they are swapped in; there is no page flipping, and
+     frames are timed by a 60 Hz timer, not the screen's own signal.
+   - Not supported: turned layers, video formats (planes) on the display.
+   - All mailbox calls go through `pexpert/arm/pe_mbox.c`.
+   iOS's other drivers (multitouch and so on) need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so
    that drivers don't need a separate loader.

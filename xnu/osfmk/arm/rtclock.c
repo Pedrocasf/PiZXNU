@@ -63,6 +63,7 @@ int		rtclock_config(void);
 int		rtclock_init(void);
 int		setPop(uint64_t time);
 void		etimer_intr(int inuser, uint64_t iaddr);
+extern void	arm_console_tick_start(void);
 
 clock_frequency_info_t	gPEClockFrequencyInfo;
 
@@ -112,6 +113,7 @@ rtclock_config(void)
 	arm_irq_disable1(BCM2835_IRQ_SYSTIMER0 | BCM2835_IRQ_SYSTIMER1 |
 	    BCM2835_IRQ_SYSTIMER2 | BCM2835_IRQ_SYSTIMER3);
 	arm_irq_enable1(BCM2835_IRQ_SYSTIMER1);
+	arm_console_tick_start();
 
 	ml_init_lock_timeout();
 	clock_timebase_init();
@@ -149,7 +151,20 @@ setPop(uint64_t time)
 			delta = 0x7FFFFFFFULL;
 	}
 
-	arm_systimer_write_compare(1, (uint32_t)(now + delta));
+	/*
+	 * The timer matches only when the counter equals the compare value. If
+	 * the counter got there before the write did, the next match is 71
+	 * minutes away, so check, and try again further ahead.
+	 */
+	for (;;) {
+		arm_systimer_write_compare(1, (uint32_t)(now + delta));
+		if (arm_systimer_now() < now + delta ||
+		    (arm_systimer_irq_status() & SYSTIMER_CS_M1))
+			break;
+		now = arm_systimer_now();
+		if (delta < 1000)
+			delta *= 2;
+	}
 	return (int)delta;
 }
 
@@ -160,8 +175,7 @@ rtclock_intr(void)
 	uint32_t status = arm_systimer_irq_status();
 
 	if (status & SYSTIMER_CS_M1) {
-		arm_systimer_ack(status & (SYSTIMER_CS_M0 | SYSTIMER_CS_M1 |
-		    SYSTIMER_CS_M2 | SYSTIMER_CS_M3));
+		arm_systimer_ack(SYSTIMER_CS_M1);
 		etimer_intr(0, 0);
 	}
 }

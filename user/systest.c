@@ -1,0 +1,1119 @@
+/*
+ * PiZXNU: system call self-test. It is a static armv6 program with no
+ * libraries, installed as /sbin/launchd on a test ramdisk (make
+ * test-syscalls), so it is process 1. It uses the calling convention of
+ * iOS's libsyscall, reports on /dev/console and halts the machine.
+ */
+
+typedef unsigned int u32;
+typedef unsigned long long u64;
+
+struct result { u32 r0, r1, carry; };
+
+/*
+ * void trap(u32 number, const u32 args[10], struct result *res)
+ * As libsyscall does: r0-r3 from registers, r4-r6 and r8 saved on the stack,
+ * then r4-r6 (and r8, for Mach traps) loaded from the stack arguments. The
+ * three words below the saved registers are the caller's copies of r4-r6, so
+ * that word 7 is at sp + 28.
+ */
+void trap(u32 number, const u32 *args, struct result *res);
+void trap_thumb(u32 number, const u32 *args, struct result *res);
+/*
+ * Returns r0 and r1. The child runs on our stack, so nothing here may be on
+ * it: the parent comes back through lr, which the kernel restores.
+ */
+u64 raw_vfork(void) __attribute__((returns_twice));
+__asm__(
+	"	.text\n"
+	"	.syntax unified\n"
+	"	.code 32\n"
+	"	.align 2\n"
+	"	.globl _trap\n"
+	"_trap:\n"
+	"	push	{r2, r4-r8, r10, r11, lr}\n"
+	"	mov	r12, r0\n"
+	"	mov	lr, r1\n"
+	"	add	r1, lr, #16\n"
+	"	ldm	r1, {r4-r8, r10}\n"		/* args 4-9 */
+	"	push	{r4-r8, r10}\n"
+	"	sub	sp, sp, #16\n"			/* libsyscall's saved r4-r6, r8 */
+	"	mov	r8, r7\n"			/* arg 7 */
+	"	mov	r11, sp\n"
+	"	ldm	lr, {r0-r3}\n"
+	"	svc	#0x80\n"
+	"	mrs	r3, cpsr\n"
+	"	cmp	r11, sp\n"
+	"	movne	r0, #0xde00\n"
+	"	add	sp, r11, #40\n"
+	"	pop	{r2}\n"
+	"	str	r0, [r2]\n"
+	"	str	r1, [r2, #4]\n"
+	"	str	r3, [r2, #8]\n"
+	"	pop	{r4-r8, r10, r11, pc}\n"
+	"	.globl _trap_thumb\n"
+	"_trap_thumb:\n"
+	"	push	{r2, r4-r8, r10, r11, lr}\n"
+	"	mov	r12, r0\n"
+	"	ldm	r1, {r0-r3}\n"
+	"	adr	r4, 1f + 1\n"
+	"	bx	r4\n"
+	"	.code 16\n"
+	"1:	svc	#0x80\n"
+	"	nop\n"			/* bx pc has to be 4-byte aligned */
+	"	bx	pc\n"
+	"	nop\n"
+	"	.code 32\n"
+	"	pop	{r2}\n"
+	"	str	r0, [r2]\n"
+	"	str	r1, [r2, #4]\n"
+	"	pop	{r4-r8, r10, r11, pc}\n"
+	"	.align	2\n"
+	/* What libSystem's _sigtramp does: r0 handler, r1 style, r2-r3, [sp]. */
+	"	.globl _sigtramp\n"
+	"_sigtramp:\n"
+	"	mov	r4, r1\n"
+	"	ldr	r5, [sp]\n"
+	"	mov	r12, r0\n"
+	"	mov	r0, r2\n"
+	"	mov	r1, r3\n"
+	"	mov	r2, r5\n"
+	"	blx	r12\n"
+	"	mov	r0, r5\n"
+	"	mov	r1, r4\n"
+	"	mov	r12, #184\n"
+	"	svc	#0x80\n"
+	"	udf	#0\n"
+	/*
+	 * u32 regs_probe(u32 pid, u32 sig): kill(pid, sig) with known values
+	 * in r4-r11 and d0-d15; returns 0 if all of them survive.
+	 */
+	"	.globl _regs_probe\n"
+	"_regs_probe:\n"
+	"	push	{r4-r11, lr}\n"
+	"	mov	r4, #0x44\n"
+	"	mov	r5, #0x55\n"
+	"	mov	r6, #0x66\n"
+	"	mov	r8, #0x88\n"
+	"	mov	r9, #0x99\n"
+	"	mov	r10, #0xaa\n"
+	"	mov	r11, #0xbb\n"
+	"	vmov	d0, r4, r5\n"
+	"	vmov	d8, r6, r8\n"
+	"	vmov	d15, r10, r11\n"
+	"	mov	r2, #1\n"
+	"	mov	r12, #37\n"
+	"	svc	#0x80\n"
+	"	eor	r0, r4, #0x44\n"
+	"	eor	r1, r5, #0x55\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r6, #0x66\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r8, #0x88\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r9, #0x99\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r10, #0xaa\n"
+	"	orr	r0, r0, r1\n"
+	"	eor	r1, r11, #0xbb\n"
+	"	orr	r0, r0, r1\n"
+	"	vmov	r1, r2, d0\n"
+	"	eor	r1, r1, r4\n"
+	"	eor	r2, r2, r5\n"
+	"	orr	r0, r0, r1\n"
+	"	orr	r0, r0, r2\n"
+	"	vmov	r1, r2, d8\n"
+	"	eor	r1, r1, r6\n"
+	"	eor	r2, r2, r8\n"
+	"	orr	r0, r0, r1\n"
+	"	orr	r0, r0, r2\n"
+	"	vmov	r1, r2, d15\n"
+	"	eor	r1, r1, r10\n"
+	"	eor	r2, r2, r11\n"
+	"	orr	r0, r0, r1\n"
+	"	orr	r0, r0, r2\n"
+	"	pop	{r4-r11, pc}\n"
+	/* Load or store all of d0-d15. */
+	"	.globl _vfp_load\n"
+	"_vfp_load:\n"
+	"	vldmia	r0, {d0-d15}\n"
+	"	bx	lr\n"
+	"	.globl _vfp_store\n"
+	"_vfp_store:\n"
+	"	vstmia	r0, {d0-d15}\n"
+	"	bx	lr\n"
+	"	.globl _raw_vfork\n"
+	"_raw_vfork:\n"
+	"	mov	r12, #66\n"
+	"	svc	#0x80\n"
+	"	movcs	r0, #0\n"		/* no child: pid 0, parent */
+	"	movcs	r1, #0\n"
+	"	bx	lr\n"
+	"	.globl _start\n"
+	"_start:\n"
+	"	mov	r0, sp\n"
+	"	bic	sp, sp, #7\n"
+	"	bl	_main\n"
+	"	udf	#0\n"
+);
+
+#define SYS_exit	1
+#define SYS_fork	2
+#define SYS_read	3
+#define SYS_write	4
+#define SYS_open	5
+#define SYS_close	6
+#define SYS_wait4	7
+#define SYS_getpid	20
+#define SYS_kill	37
+#define SYS_getppid	39
+#define SYS_pipe	42
+#define SYS_reboot	55
+#define SYS_execve	59
+#define SYS_munmap	73
+#define SYS_pread	153
+#define SYS_mmap	197
+#define SYS_lseek	199
+#define SYS_psynch_cvwait 305
+#define SYS_semwait_signal 334
+
+#define SYS_pid_hibernate 434
+#define SYS_pid_shutdown_sockets 435
+
+#define ENOENT		2
+#define ESRCH		3
+#define EBADF		9
+#define EFAULT		14
+#define ETIMEDOUT	60
+#define SIGILL		4
+#define SIGTRAP		5
+#define SIGKILL		9
+#define SIGBUS		10
+#define SIGSEGV		11
+#define SIGSYS		12
+
+#define SELF		"/sbin/launchd"
+
+static struct result	last;
+static int		console = -1, checks, failures;
+
+/* Up to ten argument words; the result is errno (carry set) or 0. */
+static int
+call(u32 number, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h,
+    u32 i, u32 j)
+{
+	u32 args[10] = { a, b, c, d, e, f, g, h, i, j };
+
+	trap(number, args, &last);
+	last.carry = (last.carry >> 29) & 1;
+	return last.carry ? (int)last.r0 : 0;
+}
+#define call0(n)		call(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+#define call1(n, a)		call(n, (u32)(a), 0, 0, 0, 0, 0, 0, 0, 0, 0)
+#define call2(n, a, b)		call(n, (u32)(a), (u32)(b), 0, 0, 0, 0, 0, 0, 0, 0)
+#define call3(n, a, b, c)	call(n, (u32)(a), (u32)(b), (u32)(c), 0, 0, 0, 0, 0, 0, 0)
+
+static void
+put(const char *s)
+{
+	u32 n = 0;
+
+	while (s[n])
+		n++;
+	call3(SYS_write, console, s, n);
+}
+
+static void
+putnum(u32 v)
+{
+	char b[11];
+	int i = 10;
+
+	b[10] = 0;
+	do {
+		b[--i] = (char)('0' + v % 10);
+		v /= 10;
+	} while (v);
+	put(b + i);
+}
+
+static void
+check(int ok, const char *what)
+{
+	struct result r = last;
+
+	checks++;
+	if (ok)
+		return;
+	failures++;
+	put("syscall self-test: FAILED check ");
+	putnum((u32)checks);
+	put(": ");
+	put(what);
+	put(" (r0 ");
+	putnum(r.r0);
+	put(" r1 ");
+	putnum(r.r1);
+	put(r.carry ? " error)\n" : ")\n");
+}
+
+static u64
+now(void)
+{
+	call0((u32)-3);
+	return ((u64)last.r1 << 32) | last.r0;
+}
+
+/* Returns the wait status of a child that runs fn. */
+static u32
+run_child(void (*fn)(void))
+{
+	u32 status = 0xffffffff, pid;
+
+	if (call0(SYS_fork))
+		return 0xfffffffe;
+	if (last.r1) {
+		fn();
+		call1(SYS_exit, 99);
+	}
+	pid = last.r0;
+	if (call(SYS_wait4, pid, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0) || last.r0 != pid)
+		return 0xfffffffd;
+	return status;
+}
+
+static volatile u32 shared_word = 5;
+
+static void child_exit(void)
+{
+	/* A private copy of memory: the parent must still see 5. */
+	shared_word = 6;
+	call0(SYS_getppid);
+	call1(SYS_exit, last.r0 == 1 && shared_word == 6 ? 7 : 8);
+}
+static void child_null(void)	{ *(volatile u32 *)16 = 1; }
+static void child_unmapped(void) { *(volatile u32 *)0x10000000 = 1; }
+static void child_text(void)	{ *(volatile u32 *)(u32)&trap = 0; }
+static void child_udf(void)	{ __asm__ volatile("udf #0"); }
+static void child_bkpt(void)	{ __asm__ volatile("bkpt #0"); }
+static void child_badsys(void)	{ call0(1000); }
+static void child_badtrap(void)	{ call0((u32)-1); }
+static void child_kernel(void)	{ (void)*(volatile u32 *)0xC0001000; }
+static void child_loop(void)	{ call3(SYS_kill, (call0(SYS_getpid), last.r0), SIGKILL, 1); for (;;) ; }
+
+static void
+test_unaligned(void)
+{
+	static u32 words[3] = { 0x03020100, 0x07060504, 0x0b0a0908 };
+	u32 p = (u32)words, w, h;
+
+	__asm__ volatile("ldr %0, [%1]" : "=r"(w) : "r"(p + 2) : "memory");
+	__asm__ volatile("ldrh %0, [%1]" : "=r"(h) : "r"(p + 5) : "memory");
+	check(w == 0x05040302 && h == 0x0605, "unaligned loads");
+}
+
+static void
+test_bsd(void)
+{
+	static char buf[64];
+	u32 fd, word = 0, r, w, status, page;
+	u64 t0;
+	const u32 *map;
+	int e;
+
+	check(call0(SYS_getpid) == 0 && last.r0 == 1, "getpid is 1");
+	{
+		u32 args[4] = { 0 };
+
+		trap_thumb(SYS_getpid, args, &last);
+		check(last.r0 == 1, "svc from Thumb code");
+	}
+	check(call1(0, SYS_getpid) == 0 && last.r0 == 1, "indirect getpid");
+	check(call2(SYS_open, "/nonexistent", 0) == ENOENT, "open: ENOENT and carry");
+	check(call1(SYS_close, -1) == EBADF, "close(-1): EBADF");
+	check(call3(SYS_write, console, 0x10, 4) == EFAULT, "write from a bad address");
+	check(call3(SYS_write, console, 0xC0001000, 4) == EFAULT, "write from kernel memory");
+
+	check(call2(SYS_open, SELF, 0) == 0, "open this program");
+	fd = last.r0;
+	check(call3(SYS_read, fd, &word, 4) == 0 && last.r0 == 4 &&
+	    word == 0xfeedface, "read its Mach-O magic");
+	check(call3(SYS_read, fd, 0xC0001000, 4) == EFAULT, "read into kernel memory");
+	/* 64-bit arguments and results. */
+	check(call(SYS_lseek, fd, 4, 1, 0, 0, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 4 && last.r1 == 1, "lseek to 4 GB + 4");
+	check(call(0, SYS_lseek, fd, 8, 2, 0, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 8 && last.r1 == 2, "indirect lseek");
+	word = 0;
+	check(call(SYS_pread, fd, (u32)&word, 4, 0, 0, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 4 && word == 0xfeedface, "pread at 0");
+	check(call(SYS_pread, fd, (u32)&word, 4, 0, 1, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 0, "pread at 4 GB is end of file");
+	call(SYS_pread, fd, (u32)&page, 4, 4096, 0, 0, 0, 0, 0, 0);
+	e = call(SYS_mmap, 0, 4096, 1, 2, fd, 4096, 0, 0, 0, 0);
+	map = (const u32 *)last.r0;
+	check(e == 0 && *map == page, "mmap this program at 4096");
+	check(call2(SYS_munmap, map, 4096) == 0, "munmap");
+	call1(SYS_close, fd);
+	e = call(SYS_mmap, 0, 0x200000, 3, 0x1002, (u32)-1, 0, 0, 0, 0, 0);
+	map = (const u32 *)last.r0;
+	if (e == 0) {
+		u32 i;
+
+		for (i = 0; i < 0x200000 / 4; i += 1024)
+			((u32 *)map)[i] = i;
+		for (i = 0; i < 0x200000 / 4 && map[i] == i; i += 1024)
+			;
+		e = i != 0x200000 / 4;
+	}
+	check(e == 0, "2 MB of anonymous memory");
+
+	/* fork, wait and exit statuses. */
+	status = run_child(child_exit);
+	check(status == 7 << 8 && shared_word == 5, "fork, exit and wait4");
+	/* Page 0 is mapped with no access (__PAGEZERO). */
+	check((run_child(child_null) & 0x7f) == SIGBUS, "null pointer: SIGBUS");
+	check((run_child(child_unmapped) & 0x7f) == SIGSEGV, "unmapped address: SIGSEGV");
+	check((run_child(child_text) & 0x7f) == SIGBUS, "write to code: SIGBUS");
+	r = run_child(child_kernel) & 0x7f;
+	check(r == SIGSEGV || r == SIGBUS, "read of kernel memory is stopped");
+	check((run_child(child_udf) & 0x7f) == SIGILL, "undefined instruction: SIGILL");
+	check((run_child(child_bkpt) & 0x7f) == SIGTRAP, "bkpt: SIGTRAP");
+	check((run_child(child_badsys) & 0x7f) == SIGSYS, "unknown system call: SIGSYS");
+	check((run_child(child_badtrap) & 0x7f) == SIGSYS, "unknown Mach trap: SIGSYS");
+	check((run_child(child_loop) & 0x7f) == SIGKILL, "kill");
+
+	/* A blocking read, woken by the child's write. */
+	check(call0(SYS_pipe) == 0, "pipe");
+	r = last.r0;
+	w = last.r1;
+	call0(SYS_fork);
+	if (last.r1) {
+		u64 t = now() + 50000;
+
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+		call3(SYS_write, w, "ping", 4);
+		call1(SYS_exit, 0);
+	}
+	t0 = now();
+	e = call3(SYS_read, r, buf, sizeof(buf));
+	check(e == 0 && last.r0 == 4 && buf[0] == 'p' && buf[3] == 'g' &&
+	    now() - t0 > 20000, "blocking read from a child");
+	call(SYS_wait4, (u32)-1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+	/* exec, after fork and after vfork, with arguments. */
+	{
+		static const char *argv[] = { "launchd", "exec-child", 0 };
+		static const char *envp[] = { "A=1", 0 };
+
+		call0(SYS_fork);
+		if (last.r1) {
+			call3(SYS_execve, SELF, argv, envp);
+			call1(SYS_exit, 1);
+		}
+		status = 0;
+		call(SYS_wait4, last.r0, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+		check(status == 42 << 8, "execve with arguments");
+	}
+}
+
+static void
+test_vfork(void)
+{
+	static const char *argv[] = { "launchd", "exec-child", 0 };
+	static const char *envp[] = { "A=1", 0 };
+	static u32 status;
+	static u64 res;
+
+	res = raw_vfork();
+	if (res >> 32) {
+		call3(SYS_execve, SELF, argv, envp);
+		call1(SYS_exit, 1);
+	}
+	call(SYS_wait4, (u32)res, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+	check((u32)res != 0 && status == 42 << 8 && last.r0 == (u32)res,
+	    "vfork and execve");
+	/* A child that only exits. */
+	res = raw_vfork();
+	if (res >> 32)
+		call1(SYS_exit, 3);
+	call(SYS_wait4, (u32)res, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+	check((u32)res != 0 && status == 3 << 8, "vfork and exit");
+}
+
+/* ---- floating point ---- */
+
+void	vfp_load(const u32 *);
+void	vfp_store(u32 *);
+u32	regs_probe(u32 pid, u32 sig);
+
+/* Keeps its own values in every VFP register for ms; returns 1 if they last. */
+static u32
+vfp_hold(u32 seed, u32 ms)
+{
+	u32 in[32], out[32], i, ok = 1, rounds = 0;
+	u64 end = now() + ms * 1000;
+
+	do {
+		for (i = 0; i < 32; i++)
+			in[i] = seed + rounds * 64 + i;
+		vfp_load(in);
+		/* Long enough for the timer to switch processes sometimes. */
+		for (i = 0; i < 20000; i++)
+			__asm__ volatile("");
+		vfp_store(out);
+		for (i = 0; i < 32; i++)
+			ok &= in[i] == out[i];
+		rounds++;
+	} while (ok && now() < end);
+	return ok;
+}
+
+static void child_vfp(void)
+{
+	u32 regs[32], i, ok = 1;
+
+	vfp_store(regs);			/* the parent's, through fork */
+	for (i = 0; i < 32; i++)
+		ok &= regs[i] == 0x1000 + i;
+	call1(SYS_exit, ok && vfp_hold(0x40000000, 300) ? 5 : 6);
+}
+
+static void
+test_vfp(void)
+{
+	u32 regs[32], i, status = 0, fpscr, lo, hi, pid;
+
+	__asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
+	check(fpscr == 0x03000000, "FPSCR starts in RunFast mode");
+	/* 1.5 * 2.25 + 1.5 = 4.875 */
+	__asm__ volatile("vmov d0, %2, %3\n vmov d1, %2, %4\n vmul.f64 d2, d0, d1\n"
+	    "vadd.f64 d2, d2, d0\n vmov %0, %1, d2" : "=&r"(lo), "=&r"(hi) :
+	    "r"(0), "r"(0x3ff80000), "r"(0x40020000) : "d0", "d1", "d2");
+	check(lo == 0 && hi == 0x40138000, "double arithmetic");
+
+	for (i = 0; i < 32; i++)
+		regs[i] = 0x1000 + i;
+	vfp_load(regs);
+	call0(SYS_fork);
+	if (last.r1)
+		child_vfp();
+	pid = last.r0;
+	i = vfp_hold(0x20000000, 300);
+	call(SYS_wait4, pid, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+	check(i && status == 5 << 8, "two processes keep their VFP registers");
+}
+
+/* ---- signal handlers ---- */
+
+#define SYS_sigaction	46
+#define SYS_sigprocmask	48
+#define SYS_sigaltstack	53
+#define SYS_setitimer	83
+#define SIGALRM		14
+#define SIGCHLD		20
+#define SIGUSR1		30
+#define SIGUSR2		31
+#define SA_ONSTACK	1
+#define SA_RESTART	2
+#define SA_SIGINFO	0x40
+#define EINTR		4
+
+void	sigtramp(void);
+static volatile u32 sig_count, sig_number, sig_addr, sig_code, sig_sp, sig_pid;
+
+static void
+handler(u32 sig, const u32 *info, u32 *uctx)
+{
+	u32 junk[32], i;
+	u32 *mctx = (u32 *)uctx[7];
+
+	sig_count++;
+	sig_number = sig;
+	sig_code = info[2];
+	sig_pid = info[3];
+	sig_addr = info[6];
+	sig_sp = (u32)&i;
+	for (i = 0; i < 32; i++)
+		junk[i] = 0xdeadbeef;
+	vfp_load(junk);
+	/* Skip the instruction that faulted: pc is after es and r0-lr. */
+	if (sig == SIGSEGV || sig == SIGILL)
+		mctx[3 + 15] += 4;
+}
+
+static int
+catch_signal(u32 sig, u32 flags)
+{
+	u32 act[4] = { (u32)handler, (u32)sigtramp, 0, flags };
+
+	sig_count = 0;
+	return call3(SYS_sigaction, sig, act, 0);
+}
+
+/* Not in process 1: the kernel leaves the child's pid out for init. */
+static void child_sigchld(void)
+{
+	u32 pid;
+
+	catch_signal(SIGCHLD, SA_SIGINFO | SA_RESTART);
+	call0(SYS_fork);
+	if (last.r1)
+		call1(SYS_exit, 9);
+	pid = last.r0;
+	call(SYS_wait4, pid, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	call0(SYS_getpid);
+	call1(SYS_exit, sig_count == 1 && sig_number == SIGCHLD && sig_pid == pid ? 5 : 6);
+}
+
+static void
+test_signals(void)
+{
+	static u32 altstack[4096];
+	u32 ss[3] = { (u32)altstack, sizeof(altstack), 0 };
+	u32 timer[4] = { 0, 0, 0, 30000 }, r, w, c = 0, set, pid, sum;
+	int e;
+
+	catch_signal(SIGUSR1, SA_SIGINFO);
+	r = regs_probe(1, SIGUSR1);
+	check(sig_count == 1 && sig_number == SIGUSR1, "a handler runs");
+	check(r == 0, "registers survive a handler, VFP included");
+
+	catch_signal(SIGSEGV, SA_SIGINFO);
+	*(volatile u32 *)0x10000000 = 1;
+	check(sig_count == 1 && sig_addr == 0x10000000 && sig_code == 1,
+	    "SIGSEGV handler: address, code, changed pc");
+	catch_signal(SIGILL, SA_SIGINFO);
+	__asm__ volatile("udf #0");
+	check(sig_count == 1, "SIGILL handler");
+
+	call2(SYS_sigaltstack, ss, 0);
+	catch_signal(SIGUSR2, SA_SIGINFO | SA_ONSTACK);
+	call3(SYS_kill, 1, SIGUSR2, 1);
+	check(sig_count == 1 && sig_sp > (u32)altstack &&
+	    sig_sp < (u32)altstack + sizeof(altstack), "alternate signal stack");
+	call3(SYS_kill, 1, SIGUSR2, 1);
+	check(sig_count == 2 && sig_sp > (u32)altstack &&
+	    sig_sp < (u32)altstack + sizeof(altstack), "alternate stack again");
+
+	set = 1u << (SIGUSR1 - 1);
+	catch_signal(SIGUSR1, 0);
+	call3(SYS_sigprocmask, 1, &set, 0);	/* SIG_BLOCK */
+	call3(SYS_kill, 1, SIGUSR1, 1);
+	sum = sig_count;
+	call3(SYS_sigprocmask, 2, &set, 0);	/* SIG_UNBLOCK */
+	check(sum == 0 && sig_count == 1, "a blocked signal waits");
+
+	/* A timer interrupts code that makes no system calls. */
+	catch_signal(SIGALRM, SA_SIGINFO);
+	call3(SYS_setitimer, 0, timer, 0);
+	{
+		u32 regs[32], out[32], i, ok = 1;
+
+		for (i = 0; i < 32; i++)
+			regs[i] = 0x7000 + i;
+		vfp_load(regs);
+		for (i = 0; i < 400000000 && sig_count == 0; i++)
+			;
+		vfp_store(out);
+		for (i = 0; i < 32; i++)
+			ok &= out[i] == regs[i];
+		check(sig_count == 1, "a timer signal interrupts a loop");
+		check(ok, "VFP registers survive a timer signal");
+	}
+
+	call0(SYS_pipe);
+	r = last.r0;
+	w = last.r1;
+	catch_signal(SIGALRM, 0);
+	call3(SYS_setitimer, 0, timer, 0);
+	e = call3(SYS_read, r, &c, 1);
+	check(e == EINTR && sig_count == 1, "read is interrupted: EINTR");
+	catch_signal(SIGALRM, SA_RESTART);
+	call0(SYS_fork);
+	if (last.r1) {
+		u64 t = now() + 100000;
+
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+		call3(SYS_write, w, "x", 1);
+		call1(SYS_exit, 9);
+	}
+	pid = last.r0;
+	call3(SYS_setitimer, 0, timer, 0);
+	e = call3(SYS_read, r, &c, 1);
+	check(e == 0 && last.r0 == 1 && c == 'x' && sig_count >= 1,
+	    "SA_RESTART restarts read");
+	call(SYS_wait4, pid, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	check(run_child(child_sigchld) == 5 << 8, "SIGCHLD says which child");
+}
+
+/* ---- commpage ---- */
+
+#define COMMPAGE	0x40000000
+#define SYS_gettimeofday 116
+
+static void child_commpage_write(void) { *(volatile u32 *)COMMPAGE = 1; }
+
+static void child_commpage_read(void)
+{
+	call1(SYS_exit, *(volatile u32 *)(COMMPAGE + 0x20) == 0x00018490 ? 5 : 6);
+}
+
+/* The steps of libSystem's __commpage_gettimeofday(); 0 if it can't say. */
+static int
+commpage_time(u32 *sec, u32 *usec)
+{
+	volatile u32 *t = (volatile u32 *)(COMMPAGE + 0x40);
+	u32 lo, hi, s, us, limit, magic, add, shift, q;
+	u64 delta;
+
+	do {
+		lo = t[0];
+		hi = t[1];
+		s = t[2];
+		us = t[3];
+		limit = t[4];
+		magic = t[6];
+		add = t[8];
+		shift = t[9];
+	} while (t[0] != lo || t[1] != hi);
+	if ((lo | hi) == 0)
+		return 0;
+	delta = now() - ((u64)hi << 32 | lo);
+	if (delta >= limit)
+		return 0;
+	q = (u32)((delta * magic) >> 32);
+	q = add ? ((((u32)delta - q) >> 1) + q) >> (shift - 1) : q >> shift;
+	*sec = s;
+	*usec = us + q;
+	return 1;
+}
+
+static void
+test_commpage(void)
+{
+	u32 s0, u0, s1 = 0, u1 = 0, s2, u2, i, good = 0, bad = 0, tv[2];
+	u64 a, b, c;
+
+	check(*(volatile u32 *)(COMMPAGE + 0x20) == 0x00018490,
+	    "commpage: CPU capabilities");
+	check(*(volatile unsigned short *)(COMMPAGE + 0x26) == 32,
+	    "commpage: cache line size");
+	check(run_child(child_commpage_read) == 5 << 8, "commpage after fork");
+	check((run_child(child_commpage_write) & 0x7f) == SIGBUS,
+	    "commpage is read-only");
+
+	/* Its clock lies between two system calls; 1.2 s crosses a second. */
+	for (i = 0; i < 1200; i++) {
+		u64 end = now() + 1000;
+
+		call2(SYS_gettimeofday, tv, 0);
+		s0 = last.r0;
+		u0 = last.r1;
+		if (commpage_time(&s1, &u1)) {
+			call2(SYS_gettimeofday, tv, 0);
+			s2 = last.r0;
+			u2 = last.r1;
+			a = (u64)s0 * 1000000 + u0;
+			b = (u64)s1 * 1000000 + u1;
+			c = (u64)s2 * 1000000 + u2;
+			if (a <= b && b <= c && u1 < 1000000)
+				good++;
+			else
+				bad++;
+		}
+		while (now() < end)
+			;
+	}
+	check(good > 1100 && bad == 0, "commpage: time of day");
+}
+
+static void
+test_mach(void)
+{
+	static struct {
+		u32 bits, size, remote, local, reserved, id, body[4], trailer[16];
+	} msg, in;
+	u32 port, info[2] = { 0 }, tp;
+	static u32 cv[4];
+	u64 t0, t1;
+	int e;
+
+	call0((u32)-28);
+	check(last.r0 != 0, "task_self_trap");
+	call0((u32)-26);
+	port = last.r0;
+	check(port != 0, "mach_reply_port");
+	call1((u32)-89, info);
+	check(last.r0 == 0 && info[0] != 0 && info[1] != 0, "mach_timebase_info");
+
+	/* Seven argument words: send to ourselves and receive. */
+	msg.bits = 21;				/* MACH_MSG_TYPE_MAKE_SEND_ONCE */
+	msg.size = 40;
+	msg.remote = port;
+	msg.id = 1234;
+	msg.body[3] = 0xcafe;
+	call((u32)-31, (u32)&msg, 1 | 2, 40, sizeof(msg), port, 0, 0, 0, 0, 0);
+	check(last.r0 == 0 && msg.id == 1234 && msg.body[3] == 0xcafe &&
+	    msg.local == port, "mach_msg to ourselves");
+	/* The eighth word, in r8: receive into another buffer. */
+	msg.bits = 21;
+	msg.size = 40;
+	msg.remote = port;
+	msg.local = 0;
+	msg.id = 4321;
+	call((u32)-32, (u32)&msg, 1 | 2, 40, sizeof(in), port, 0, 0, (u32)&in, 0, 0);
+	check(last.r0 == 0 && in.id == 4321 && msg.id == 4321 && msg.local == 0,
+	    "mach_msg_overwrite, eight arguments");
+	/* MACH_RCV_TIMEOUT with a 30 ms limit. */
+	t0 = now();
+	call((u32)-31, (u32)&msg, 2 | 0x100, 0, sizeof(msg), port, 30, 0, 0, 0, 0);
+	t1 = now() - t0;
+	check(last.r0 != 0 && t1 >= 0 && t1 < 1000000, "mach_msg receive timeout");
+
+	t0 = now();
+	t1 = t0 + 100000;			/* the clock counts microseconds */
+	call2((u32)-90, (u32)t1, (u32)(t1 >> 32));
+	t1 = now() - t0;
+	check(t1 >= 100000 && t1 < 300000, "mach_wait_until, 100 ms");
+
+	/* Seven words, one argument in the middle 64 bits wide: 50 ms. */
+	t0 = now();
+	e = call(SYS_semwait_signal, 0, 0, 1, 1, 0, 0, 50000000, 0, 0, 0);
+	t1 = now() - t0;
+	check(e != 0 && t1 < 1000000, "__semwait_signal without a semaphore fails");
+
+	/* Ten words, so three come from the stack: a 1 s wait. */
+	t0 = now();
+	e = call(SYS_psynch_cvwait, (u32)cv, 0x100, 0, 0, 0, 0, 1, 0, 0, 0);
+	t1 = now() - t0;
+	check((e & 0xff) == ETIMEDOUT && t1 >= 900000 && t1 < 2000000,
+	    "psynch_cvwait, ten argument words");
+
+	/* The thread pointer survives a system call that switches threads. */
+	call(0x80000000, 0x12345678, 0, 0, 2, 0, 0, 0, 0, 0, 0);
+	(void)run_child(child_exit);
+	__asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tp));
+	check(tp == 0x12345678, "thread pointer");
+	call(0x80000000, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0);
+	check(last.r0 == 0x12345678, "thread pointer from the kernel");
+
+	/* Code written at run time, after sys_icache_invalidate. */
+	{
+		volatile u32 *code;
+		u32 i, bad = 0;
+
+		e = call(SYS_mmap, 0, 4096, 7, 0x1002, (u32)-1, 0, 0, 0, 0, 0);
+		code = (volatile u32 *)last.r0;
+		for (i = 0; e == 0 && i < 100; i++) {
+			code[0] = 0xe3a00000 | i;	/* mov r0, #i */
+			code[1] = 0xe12fff1e;		/* bx lr */
+			call(0x80000000, (u32)code, 8, 0, 0, 0, 0, 0, 0, 0, 0);
+			bad += ((u32 (*)(void))(u32)code)() != i;
+		}
+		check(e == 0 && bad == 0, "generated code");
+	}
+}
+
+/*
+ * The display and the picture memory, through the calls iOS makes. Mach
+ * messages are put together by hand: these are what libSystem and IOKit send.
+ */
+#define MSG_COMPLEX	0x80000000u
+#define MSG_BITS	(19 | 21 << 8)		/* copy send, make send-once */
+#define PORT_COPY_SEND	(19u << 16)		/* disposition of a port */
+
+static u32	reply_port;
+static u32	big_msg[1200], big_reply[1200];	/* over 4096 bytes each */
+
+/* Sends big_msg (words long) to port; the answer comes in big_reply. */
+static int
+rpc(u32 port, u32 id, u32 words, int complex)
+{
+	big_msg[0] = MSG_BITS | (complex ? MSG_COMPLEX : 0);
+	big_msg[1] = words * 4;
+	big_msg[2] = port;
+	big_msg[3] = reply_port;
+	big_msg[4] = 0;
+	big_msg[5] = id;
+	call((u32)-32, (u32)big_msg, 1 | 2, words * 4, sizeof(big_reply),
+	    reply_port, 0, 0, (u32)big_reply, 0, 0);
+	return last.r0 == 0 && big_reply[5] == id + 100;
+}
+
+/* The port in an answer, or 0 if it carries an error instead. */
+static u32
+rpc_port(void)
+{
+	return (big_reply[0] & MSG_COMPLEX) ? big_reply[7] : 0;
+}
+
+/* Data's type, as MIG wants it: little-endian, ASCII, IEEE. */
+static void
+put_ndr(u32 at)
+{
+	big_msg[at] = 0;
+	big_msg[at + 1] = 1;
+}
+
+static u32
+put_string(u32 *to, const char *s)
+{
+	char *c = (char *)to;
+	u32 n = 0;
+
+	do
+		c[n] = s[n];
+	while (s[n++]);
+	return n;
+}
+
+/* A connection to the first service the matching dictionary fits. */
+static u32
+open_service(u32 master, u32 task, const char *matching)
+{
+	u32 service = 0, tries, n;
+
+	/* Drivers may still be starting. */
+	for (tries = 0; tries < 50 && service == 0; tries++) {
+		put_ndr(6);
+		big_msg[8] = 0;
+		n = put_string(&big_msg[10], matching);
+		big_msg[9] = n;
+		if (rpc(master, 2804, 10 + (n + 3) / 4, 0) && rpc_port() != 0 &&
+		    rpc(rpc_port(), 2802, 6, 0))
+			service = rpc_port();
+		if (service == 0) {
+			u64 t = now() + 100000;
+			call2((u32)-90, (u32)t, (u32)(t >> 32));
+		}
+	}
+	if (service == 0)
+		return 0;
+	big_msg[6] = 2;				/* descriptors */
+	big_msg[7] = task;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	big_msg[10] = 0;			/* no properties */
+	big_msg[11] = 0;
+	big_msg[12] = 1u << 24;			/* out-of-line memory */
+	put_ndr(13);
+	big_msg[15] = 0;			/* type */
+	put_ndr(16);
+	big_msg[18] = 0;
+	return rpc(service, 2862, 19, 1) ? rpc_port() : 0;
+}
+
+/*
+ * IOConnectCallMethod. The numbers in are 32-bit here, those out are left in
+ * big_reply; returns where the structure is, or 0 for an error.
+ */
+static u32 *
+method(u32 connection, u32 selector, const u32 *in, u32 nin,
+    const void *structure, u32 size, u32 nout, u32 out_size)
+{
+	const char *from = structure;
+	u32 i, at = 6;
+	char *to;
+
+	put_ndr(at);
+	big_msg[at + 2] = selector;
+	big_msg[at + 3] = nin;
+	at += 4;
+	for (i = 0; i < nin; i++) {
+		big_msg[at++] = in[i];
+		big_msg[at++] = 0;
+	}
+	big_msg[at++] = size;
+	to = (char *)&big_msg[at];
+	for (i = 0; i < size; i++)
+		to[i] = from[i];
+	at += (size + 3) / 4;
+	big_msg[at++] = 0;
+	big_msg[at++] = 0;
+	big_msg[at++] = nout;
+	big_msg[at++] = out_size;
+	big_msg[at++] = 0;
+	big_msg[at++] = 0;
+	if (!rpc(connection, 2865, at, 0) || big_reply[8] != 0 ||
+	    big_reply[9] != nout)
+		return 0;
+	return &big_reply[10 + nout * 2 + 1];
+}
+
+static const char picture[] =
+    "<dict><key>IOSurfaceWidth</key><integer>320</integer>"
+    "<key>IOSurfaceHeight</key><integer>480</integer>"
+    "<key>IOSurfaceBytesPerRow</key><integer>1280</integer>"
+    "<key>IOSurfacePixelFormat</key><integer>1111970369</integer></dict>";
+
+/* Red, green, blue and white from dark to bright, in a white frame. */
+static void
+draw_pattern(volatile u32 *pixels)
+{
+	static const u32 colour[4] = { 0x010000, 0x000100, 0x000001, 0x010101 };
+	u32 x, y;
+
+	for (y = 0; y < 480; y++) {
+		for (x = 0; x < 320; x++) {
+			int edge = x < 2 || x > 317 || y < 2 || y > 477;
+			pixels[y * 320 + x] = 0xff000000u |
+			    (edge ? 0xffffff : colour[y / 120] * (x * 4 / 5));
+		}
+	}
+}
+
+static void
+test_display(void)
+{
+	static struct {
+		u32 id, surface[3], source[3][4], dest[3][4], mask, more[3],
+		    turn[3];
+	} swap;
+	static struct { u32 word[40]; } frame;
+	u32 host, task, master = 0, display, root, *out, id = 0, in[3], port;
+	volatile u32 *pixels = 0;
+
+	call0((u32)-26);
+	reply_port = last.r0;
+	call0((u32)-29);
+	host = last.r0;
+	call0((u32)-28);
+	task = last.r0;
+
+	/* No parent entry: the kernel has no port to give back. */
+	big_msg[6] = 1;
+	big_msg[7] = 0;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	put_ndr(10);
+	big_msg[12] = 4096;
+	big_msg[13] = 0;
+	big_msg[14] = (u32)&shared_word & ~4095u;
+	big_msg[15] = 0;
+	big_msg[16] = 1;
+	check(rpc(task, 4817, 17, 1) && rpc_port() != 0,
+	    "memory entry without a parent");
+
+	check(call1(SYS_pid_hibernate, -1) == 0, "pid_hibernate");
+	check(call2(SYS_pid_shutdown_sockets, 99999, 2) == ESRCH,
+	    "pid_shutdown_sockets of nobody");
+
+	if (rpc(host, 205, 6, 0))		/* host_get_io_master */
+		master = rpc_port();
+	check(master != 0, "IOKit's master port");
+	display = open_service(master, task, "<dict><key>IOProviderClass</key>"
+	    "<string>IOMobileFramebuffer</string></dict>");
+	check(display != 0, "a display");
+	root = open_service(master, task, "<dict><key>IONameMatch</key>"
+	    "<string>IOCoreSurfaceRoot</string></dict>");
+	check(root != 0, "picture memory");
+	if (display == 0 || root == 0)
+		return;
+	out = method(display, 8, 0, 0, 0, 0, 2, 0);
+	check(out != 0 && big_reply[10] == 320 && big_reply[12] == 480,
+	    "the display's size");
+
+	out = method(root, 0, 0, 0, picture, sizeof(picture), 0, 0x4bc);
+	if (out != 0) {
+		pixels = (volatile u32 *)out[0];
+		id = out[1];
+	}
+	check(id != 0 && pixels != 0 && out[3] == 320 && out[4] == 480 &&
+	    out[5] == 1280 && (out[11] & 0xffff) == 4, "a picture of 320x480");
+	if (pixels == 0)
+		return;
+	draw_pattern(pixels);
+	in[0] = id;
+	in[1] = 0;
+	out = method(root, 6, in, 1, 0, 0, 0, 0x4bc);
+	check(out != 0 && out[0] == (u32)pixels && out[1] == id,
+	    "the same picture by number");
+	in[0] = 0x7fffffff;
+	check(method(root, 6, in, 1, 0, 0, 0, 0x4bc) == 0,
+	    "no picture by a wrong number");
+
+	/* The display tells when a frame begins. */
+	call0((u32)-26);
+	port = last.r0;
+	big_msg[6] = 1;
+	big_msg[7] = port;
+	big_msg[8] = 0;
+	big_msg[9] = 20u << 16;			/* make send */
+	put_ndr(10);
+	big_msg[12] = 0;			/* type */
+	big_msg[13] = 0;
+	check(rpc(display, 2818, 14, 1) && big_reply[8] == 0,
+	    "a port for frames");
+	in[0] = 0x1234;
+	in[1] = 0x5678;
+	out = method(display, 9, in, 2, 0, 0, 0, 0);
+	call((u32)-31, (u32)&frame, 2 | 0x100, 0, sizeof(frame), port, 500, 0,
+	    0, 0, 0);
+	check(out != 0 && last.r0 == 0 && frame.word[5] == 53, "a frame begins");
+	in[0] = in[1] = 0;
+	check(method(display, 9, in, 2, 0, 0, 0, 0) != 0, "no more frames");
+
+	out = method(display, 4, 0, 0, 0, 0, 1, 0);
+	swap.id = out != 0 ? big_reply[10] : 0;
+	swap.surface[0] = id;
+	swap.source[0][2] = swap.dest[0][2] = 320;
+	swap.source[0][3] = swap.dest[0][3] = 480;
+	swap.mask = 7;
+	check(out != 0 && method(display, 5, 0, 0, &swap, sizeof(swap), 0, 0) != 0,
+	    "show the picture");
+	swap.mask = 2;				/* outside of the picture */
+	swap.surface[1] = id;
+	swap.source[1][1] = 1;
+	swap.source[1][2] = swap.dest[1][2] = 320;
+	swap.source[1][3] = swap.dest[1][3] = 480;
+	check(method(display, 5, 0, 0, &swap, sizeof(swap), 0, 0) == 0,
+	    "nothing outside of a picture");
+}
+
+static int
+same(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == *b;
+}
+
+void
+main(u32 *sp)
+{
+	u32 argc = sp[0];
+	const char **argv = (const char **)&sp[1], **envp = argv + argc + 1;
+
+	if (argc == 2) {
+		/* We are the child of an exec test. */
+		call1(SYS_exit, same(argv[0], "launchd") && same(argv[1], "exec-child") &&
+		    argv[2] == 0 && envp[0] && same(envp[0], "A=1") && !envp[1] ? 42 : 43);
+	}
+	call2(SYS_open, "/dev/console", 2);
+	console = (int)last.r0;
+	put("syscall self-test: start\n");
+	check(argc == 1 && same(argv[0], SELF), "arguments of process 1");
+	test_unaligned();
+	test_bsd();
+	test_vfork();
+	test_mach();
+	test_display();
+	test_commpage();
+	test_vfp();
+	test_signals();
+	if (failures) {
+		put("syscall self-test: FAILED ");
+		putnum((u32)failures);
+		put(" of ");
+		putnum((u32)checks);
+		put(" checks\n");
+	} else {
+		put("syscall self-test: ok (");
+		putnum((u32)checks);
+		put(" checks)\n");
+	}
+	call2(SYS_reboot, 8, 0);		/* RB_HALT */
+	for (;;)
+		call2((u32)-90, 0xffffffff, 0xffff);
+}

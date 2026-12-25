@@ -42,6 +42,12 @@
 #define SCTLR_Z		(1 << 11)
 #define SCTLR_I		(1 << 12)
 #define SCTLR_V		(1 << 13)
+/*
+ * U: ARMv6 unaligned loads and stores. The compiler relies on it, and so do
+ * packed on-disk structures (HFS+ keys). With U clear, a real ARM1176 rotates
+ * the data of an unaligned load without any fault; QEMU ignores the bit.
+ */
+#define SCTLR_U		(1 << 22)
 #define SCTLR_XP	(1 << 23)
 
 	.syntax unified
@@ -139,7 +145,7 @@ Ldev_attr:	.long	L1_DEVICE
 Lio_phys:	.long	ARM_EARLY_IO_PHYS
 Lio_virt:	.long	ARM_EARLY_IO_VIRT
 Ldacr:		.long	0x55555555
-Lsctlr_set:	.long	(SCTLR_M | SCTLR_C | SCTLR_Z | SCTLR_I | SCTLR_XP)
+Lsctlr_set:	.long	(SCTLR_M | SCTLR_C | SCTLR_Z | SCTLR_I | SCTLR_U | SCTLR_XP)
 Lvirt_start:	.long	Lvirt_entry
 Lstack_top:	.long	_arm_bootstack + 0x4000
 

@@ -3,7 +3,7 @@
  *
  * The controller is the Arasan SDHCI block at 0x20300000.  This driver
  * initialises it, identifies the SD card with the standard SD command
- * sequence, and exposes the card as a BSD disk (sd0) plus a minimal
+ * sequence, and exposes the card as a BSD disk (disk0) plus a minimal
  * IOMedia service so IOFindBSDRoot() can select it as the root device.
  *
  * Only PIO transfers are used.  The card is addressed in 512-byte units,
@@ -31,6 +31,7 @@
 #include <libkern/c++/OSString.h>
 #include <libkern/libkern.h>
 
+#include <pexpert/pexpert.h>
 #include <pexpert/arm/bcm2835.h>
 
 #include <sys/param.h>
@@ -49,6 +50,7 @@
 extern "C" ppnum_t pmap_find_phys(pmap_t pmap, addr64_t va);
 extern "C" void arm_dcache_clean_range(uint32_t va, uint32_t len);
 extern "C" void arm_dcache_inval_range(uint32_t va, uint32_t len);
+extern "C" int pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 extern "C" uint32_t pe_arm_now_us(void);
 extern "C" void pe_arm_delay_us(uint32_t us);
 extern "C" int devfs_is_ready(void);
@@ -56,7 +58,6 @@ extern "C" int devfs_is_ready(void);
 /* BCM2835 system timer (USB serial console uses the same microsecond clock). */
 #define SDHCI_IO_VIRT			(0xF0000000u)	/* start.s early I/O window */
 #define SDHCI_EMMC_VIRT			(SDHCI_IO_VIRT + (BCM2835_EMMC_BASE - BCM2835_PERIPH_BASE))
-#define SDHCI_MBOX_VIRT			(SDHCI_IO_VIRT + (BCM2835_MBOX_BASE - BCM2835_PERIPH_BASE))
 
 /* SDHCI register offsets. */
 #define SDHCI_DMA_ADDRESS		0x00
@@ -106,7 +107,6 @@ extern "C" int devfs_is_ready(void);
 #define SDHCI_PRES_CMD_INHIBIT		0x00000001
 #define SDHCI_PRES_DATA_INHIBIT		0x00000002
 #define SDHCI_PRES_CARD_PRESENT		0x00010000
-#define SDHCI_PRES_WRITE_PROTECT	0x00080000
 
 /* Clock control. */
 #define SDHCI_CLOCK_INT_EN		0x0001
@@ -154,6 +154,9 @@ extern "C" int devfs_is_ready(void);
 #define SD_SECTOR_SIZE			512
 #define SD_MAX_TRANSFER_BLOCKS		128
 
+/* A card may be busy for up to 500 ms after a write (SD 3.0, 4.6.2). */
+#define SD_DATA_TIMEOUT_US		1000000
+
 /* Primary MBR partition table. */
 #define MBR_SIGNATURE_OFFSET		510
 #define MBR_PARTITION_TABLE_OFFSET	446
@@ -165,15 +168,6 @@ extern "C" int devfs_is_ready(void);
 #define MBR_TYPE_GPT_PROTECTIVE		0xEE
 
 /* Property mailbox. */
-#define MBOX_READ			0x00
-#define MBOX_STATUS			0x18
-#define MBOX_WRITE			0x20
-#define MBOX1_STATUS			0x38
-#define MBOX_FULL			0x80000000u
-#define MBOX_EMPTY			0x40000000u
-#define MBOX_PROP_CHANNEL		8
-#define MBOX_GPU_BUS_OFFSET		0x40000000u
-
 #define MBOX_TAG_SET_POWER_STATE	0x00028001u
 #define MBOX_TAG_GET_CLOCK_RATE		0x00030002u
 #define MBOX_POWER_DEVICE_SDHCI		0
@@ -321,6 +315,27 @@ static struct bdevsw sdbdevsw = {
 	/* flags */	D_DISK,
 };
 
+static int sdrawio(dev_t dev, struct uio *uio, int ioflag);
+
+/* The raw devices, /dev/rdisk0 and so on: fsck and newfs use them. */
+static struct cdevsw sdcdevsw = {
+	/* open */	sdopen,
+	/* close */	sdclose,
+	/* read */	sdrawio,
+	/* write */	sdrawio,
+	/* ioctl */	sdioctl,
+	/* stop */	eno_stop,
+	/* reset */	eno_reset,
+	/* ttys */	0,
+	/* select */	eno_select,
+	/* mmap */	eno_mmap,
+	/* strategy */	eno_strat,
+	/* getc */	eno_getc,
+	/* putc */	eno_putc,
+	/* type */	D_DISK,
+};
+static int gCDevMajor = -1;
+
 /*
  * Property mailbox message.  Both tags we use have two 32-bit data words, so
  * one 32-byte message buffer is enough.  The buffer is page aligned both for
@@ -337,18 +352,12 @@ struct BCM2835MboxMsg {
 	uint32_t end_tag;
 };
 
-static struct BCM2835MboxMsg gMboxMsg __attribute__((aligned(4096)));
+static struct BCM2835MboxMsg gMboxMsg;
 
 static inline volatile uint32_t *
 sdhciReg(uint32_t off)
 {
 	return (volatile uint32_t *)(uintptr_t)(SDHCI_EMMC_VIRT + (off & ~3u));
-}
-
-static inline volatile uint32_t *
-mboxReg(uint32_t off)
-{
-	return (volatile uint32_t *)(uintptr_t)(SDHCI_MBOX_VIRT + off);
 }
 
 static inline void
@@ -557,13 +566,6 @@ bool
 BCM2835SDHCI::mboxCall(uint32_t tag, uint32_t val_len, uint32_t data0,
 		       uint32_t data1)
 {
-	volatile uint32_t *mbox = mboxReg(0);
-	uint32_t start;
-	ppnum_t pn;
-	uint32_t phys;
-	uint32_t bus;
-	uint32_t val;
-
 	gMboxMsg.buf_size = sizeof(gMboxMsg);
 	gMboxMsg.code = 0;
 	gMboxMsg.tag = tag;
@@ -573,52 +575,8 @@ BCM2835SDHCI::mboxCall(uint32_t tag, uint32_t val_len, uint32_t data0,
 	gMboxMsg.data1 = data1;
 	gMboxMsg.end_tag = 0;
 
-	arm_dcache_clean_range((uint32_t)(uintptr_t)&gMboxMsg,
-	    sizeof(gMboxMsg));
-
-	pn = pmap_find_phys(kernel_pmap, (addr64_t)(uintptr_t)&gMboxMsg);
-	if (pn == 0)
-		return false;
-	phys = ((uint32_t)pn << 12) |
-	    ((uintptr_t)&gMboxMsg & 0xFFFu);
-	bus = MBOX_GPU_BUS_OFFSET | phys;
-
-	start = nowUs();
-
-	/* Drain any stale response. */
-	while ((mbox[MBOX_STATUS / 4] & MBOX_EMPTY) == 0) {
-		val = mbox[MBOX_READ / 4];
-		(void)val;
-		if ((uint32_t)(nowUs() - start) >= 100000)
-			return false;
-	}
-
-	/* Wait for room in mailbox 1. */
-	while (mbox[MBOX1_STATUS / 4] & MBOX_FULL) {
-		if ((uint32_t)(nowUs() - start) >= 100000)
-			return false;
-	}
-
-	mbox[MBOX_WRITE / 4] = bus | MBOX_PROP_CHANNEL;
-	sdhciBarrier();
-
-	/* Wait for the VC response. */
-	while (mbox[MBOX_STATUS / 4] & MBOX_EMPTY) {
-		if ((uint32_t)(nowUs() - start) >= 100000)
-			return false;
-	}
-
-	val = mbox[MBOX_READ / 4];
-	if ((val & 0xFu) != MBOX_PROP_CHANNEL || (val & ~0xFu) != bus)
-		return false;
-
-	arm_dcache_inval_range((uint32_t)(uintptr_t)&gMboxMsg,
-	    sizeof(gMboxMsg));
-
-	if (gMboxMsg.code != 0x80000000u || !(gMboxMsg.val_len & 0x80000000u))
-		return false;
-
-	return true;
+	return pe_arm_mbox_call((uint32_t *)&gMboxMsg, sizeof(gMboxMsg)) == 0 &&
+	    (gMboxMsg.val_len & 0x80000000u) != 0;
 }
 
 bool
@@ -649,7 +607,7 @@ BCM2835SDHCI::setClock(uint32_t target_hz)
 	uint32_t start;
 	uint16_t version;
 
-	if (!waitInhibit(20000))
+	if (!waitInhibit(SD_DATA_TIMEOUT_US))
 		return false;
 
 	regWrite16(SDHCI_CLOCK_CONTROL, 0);
@@ -766,8 +724,7 @@ BCM2835SDHCI::controllerInit(void)
 		delayUs(10);
 	}
 
-	writable = (regRead32(SDHCI_PRESENT_STATE) &
-	    SDHCI_PRES_WRITE_PROTECT) == 0;
+	writable = true;	/* a microSD card has no write-protect switch */
 
 	return true;
 }
@@ -782,7 +739,7 @@ BCM2835SDHCI::command(uint8_t index, uint32_t arg, uint8_t resp_type,
 	uint32_t word;
 	int err;
 
-	if (!waitInhibit(20000))
+	if (!waitInhibit(SD_DATA_TIMEOUT_US))
 		return -EBUSY;
 
 	regWrite32(SDHCI_INT_STATUS, 0xFFFFFFFFu);
@@ -849,7 +806,7 @@ BCM2835SDHCI::transferData(bool read, uint32_t blocks, void *data)
 	int err;
 
 	for (i = 0; i < blocks; i++) {
-		err = waitStatus(want, 100000, NULL);
+		err = waitStatus(want, SD_DATA_TIMEOUT_US, NULL);
 		if (err) {
 			resetCmdData();
 			return err;
@@ -872,7 +829,8 @@ BCM2835SDHCI::transferData(bool read, uint32_t blocks, void *data)
 		p += SD_SECTOR_SIZE;
 	}
 
-	err = waitStatus(SDHCI_INT_XFER_COMPLETE, 100000, NULL);
+	err = waitStatus(SDHCI_INT_XFER_COMPLETE,
+	    SD_DATA_TIMEOUT_US, NULL);
 	if (err) {
 		resetCmdData();
 		return err;
@@ -909,16 +867,22 @@ BCM2835SDHCI::readSectorsLocked(uint64_t sector, uint32_t count, void *data)
 		err = command(n > 1 ? SD_CMD_READ_MULTIPLE_BLOCK :
 		    SD_CMD_READ_SINGLE_BLOCK, arg,
 		    SDHCI_CMD_RESP_SHORT, true, true, true, true, n, resp);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: read of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 		if (resp[0] & SD_R1_ERRORS) {
 			resetCmdData();
 			return -EIO;
 		}
 
 		err = transferData(true, n, p);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: read of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 
 		sector += n;
 		count -= n;
@@ -950,16 +914,22 @@ BCM2835SDHCI::writeSectorsLocked(uint64_t sector, uint32_t count,
 		err = command(n > 1 ? SD_CMD_WRITE_MULTIPLE_BLOCK :
 		    SD_CMD_WRITE_SINGLE_BLOCK, arg,
 		    SDHCI_CMD_RESP_SHORT, true, true, true, false, n, resp);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: write of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 		if (resp[0] & SD_R1_ERRORS) {
 			resetCmdData();
 			return -EIO;
 		}
 
 		err = transferData(false, n, (void *)p);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: write of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 
 		sector += n;
 		count -= n;
@@ -1127,8 +1097,7 @@ BCM2835SDHCI::cardInit(void)
 
 	card_present = true;
 	whole_sector_size = SD_SECTOR_SIZE;
-	writable = (regRead32(SDHCI_PRESENT_STATE) &
-	    SDHCI_PRES_WRITE_PROTECT) == 0;
+	writable = true;	/* a microSD card has no write-protect switch */
 
 	return true;
 }
@@ -1209,6 +1178,27 @@ BCM2835SDHCI::mbrDetect(void)
 			partitions[i].hfs = true;
 	}
 
+	/*
+	 * iOS wants its volumes at disk0s1 and disk0s2, but the Pi's boot
+	 * partition comes first on the card. With "hfsfirst=1" the HFS
+	 * partitions get the first numbers and the others follow.
+	 */
+	uint32_t hfs_first = 0;
+	if (PE_parse_boot_argn("hfsfirst", &hfs_first, sizeof(hfs_first)) &&
+	    hfs_first != 0) {
+		BCM2835MBRPartition sorted[MBR_PARTITION_COUNT];
+		uint32_t n = 0;
+
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++)
+			if (partitions[i].hfs)
+				sorted[n++] = partitions[i];
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++)
+			if (!partitions[i].hfs)
+				sorted[n++] = partitions[i];
+		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++)
+			partitions[i] = sorted[i];
+	}
+
 	return true;
 }
 
@@ -1241,6 +1231,9 @@ BCM2835SDHCI::registerBlockDevice(void)
 	}
 
 	gBDevMajor = major;
+	gCDevMajor = cdevsw_add_with_bdev(-1, &sdcdevsw, gBDevMajor);
+	if (gCDevMajor < 0)
+		IOLog("BCM2835SDHCI: no raw devices\n");
 	return true;
 }
 
@@ -1301,7 +1294,7 @@ BCM2835SDHCI::createMedia(void)
 		return false;
 	}
 
-	setStringProperty(media, kIOBSDNameKey, "sd0");
+	setStringProperty(media, kIOBSDNameKey, "disk0");
 	setNumberProperty(media, kIOBSDMajorKey, (uint64_t)gBDevMajor, 32);
 	setNumberProperty(media, kIOBSDMinorKey, 0, 32);
 	setNumberProperty(media, "Size", total_bytes, 64);
@@ -1329,18 +1322,18 @@ BCM2835SDHCI::createMedia(void)
 
 		pmedia = new IOMedia;
 		if (!pmedia) {
-			IOLog("BCM2835SDHCI: no memory for sd0s%u media\n",
+			IOLog("BCM2835SDHCI: no memory for disk0s%u media\n",
 			    i + 1);
 			continue;
 		}
 		if (!pmedia->init()) {
 			pmedia->release();
-			IOLog("BCM2835SDHCI: sd0s%u media init failed\n",
+			IOLog("BCM2835SDHCI: disk0s%u media init failed\n",
 			    i + 1);
 			continue;
 		}
 
-		snprintf(name, sizeof(name), "sd0s%u", i + 1);
+		snprintf(name, sizeof(name), "disk0s%u", i + 1);
 		setStringProperty(pmedia, kIOBSDNameKey, name);
 		setNumberProperty(pmedia, kIOBSDMajorKey,
 		    (uint64_t)gBDevMajor, 32);
@@ -1358,7 +1351,7 @@ BCM2835SDHCI::createMedia(void)
 
 		if (!pmedia->attach(media)) {
 			pmedia->release();
-			IOLog("BCM2835SDHCI: sd0s%u attach failed\n", i + 1);
+			IOLog("BCM2835SDHCI: disk0s%u attach failed\n", i + 1);
 			continue;
 		}
 		pmedia->registerService();
@@ -1395,26 +1388,32 @@ BCM2835SDHCI::registerDevfsNode(void)
 		attempted[i] = true;
 		if (i == 0) {
 			devfs_nodes[i] = devfs_make_node(dev, DEVFS_BLOCK,
-			    UID_ROOT, GID_OPERATOR, 0600, "sd0");
+			    UID_ROOT, GID_OPERATOR, 0600, "disk0");
 		} else {
 			devfs_nodes[i] = devfs_make_node(dev, DEVFS_BLOCK,
-			    UID_ROOT, GID_OPERATOR, 0600, "sd0s%u", i);
+			    UID_ROOT, GID_OPERATOR, 0600, "disk0s%u", i);
 		}
 		created[i] = (devfs_nodes[i] != NULL);
+		if (gCDevMajor >= 0 && i == 0)
+			(void)devfs_make_node(makedev(gCDevMajor, i), DEVFS_CHAR,
+			    UID_ROOT, GID_OPERATOR, 0600, "rdisk0");
+		else if (gCDevMajor >= 0)
+			(void)devfs_make_node(makedev(gCDevMajor, i), DEVFS_CHAR,
+			    UID_ROOT, GID_OPERATOR, 0600, "rdisk0s%u", i);
 	}
 	IOLockUnlock(lock);
 
 	for (uint32_t i = 0; i <= MBR_PARTITION_COUNT; i++) {
 		if (created[i]) {
 			if (i == 0)
-				IOLog("BCM2835SDHCI: created /dev/sd0\n");
+				IOLog("BCM2835SDHCI: created /dev/disk0\n");
 			else
-				IOLog("BCM2835SDHCI: created /dev/sd0s%u\n", i);
+				IOLog("BCM2835SDHCI: created /dev/disk0s%u\n", i);
 		} else if (attempted[i]) {
 			if (i == 0)
-				IOLog("BCM2835SDHCI: devfs_make_node(sd0) failed\n");
+				IOLog("BCM2835SDHCI: devfs_make_node(disk0) failed\n");
 			else
-				IOLog("BCM2835SDHCI: devfs_make_node(sd0s%u) failed\n",
+				IOLog("BCM2835SDHCI: devfs_make_node(disk0s%u) failed\n",
 				    i);
 		}
 	}
@@ -1509,20 +1508,20 @@ BCM2835SDHCI::start(IOService *provider)
 	}
 
 	if (partition_count > 0) {
-		IOLog("BCM2835SDHCI: sd0 %u MiB MBR, %u partition%s, "
+		IOLog("BCM2835SDHCI: disk0 %u MiB MBR, %u partition%s, "
 		    "%u Hz EMMC clock\n",
 		    (uint32_t)(total_bytes >> 20), partition_count,
 		    partition_count == 1 ? "" : "s", emmc_clock_hz);
 		for (uint32_t i = 0; i < MBR_PARTITION_COUNT; i++) {
 			if (!partitions[i].valid)
 				continue;
-			IOLog("BCM2835SDHCI: sd0s%u type 0x%02x, %u sectors%s\n",
+			IOLog("BCM2835SDHCI: disk0s%u type 0x%02x, %u sectors%s\n",
 			    i + 1, partitions[i].type,
 			    (uint32_t)partitions[i].sector_count,
 			    partitions[i].hfs ? " (HFS)" : "");
 		}
 	} else {
-		IOLog("BCM2835SDHCI: sd0 %u MiB%s, %u Hz EMMC clock\n",
+		IOLog("BCM2835SDHCI: disk0 %u MiB%s, %u Hz EMMC clock\n",
 		    (uint32_t)(total_bytes >> 20), hfs ? " (HFS)" : "",
 		    emmc_clock_hz);
 	}
@@ -1581,6 +1580,54 @@ BCM2835SDHCI::writeBlocks(uint64_t sector, uint32_t count,
 /* ---------------------------------------------------------------------- */
 /* BSD block device                                                        */
 /* ---------------------------------------------------------------------- */
+
+#define SD_RAW_CHUNK	(64 * 1024)
+
+/* read() and write() on a raw device, in whole sectors. */
+static int
+sdrawio(dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	uint64_t base, count, sector;
+	uint32_t sector_size;
+	void *buf;
+	int err = 0;
+
+	if (!gSDHCI || !gSDHCI->getRegion(minor(dev), &base, &count, &sector_size))
+		return ENXIO;
+	if (uio_offset(uio) < 0 || (uio_offset(uio) % SD_SECTOR_SIZE) != 0 ||
+	    (uio_resid(uio) % SD_SECTOR_SIZE) != 0)
+		return EINVAL;
+	buf = IOMalloc(SD_RAW_CHUNK);
+	if (buf == NULL)
+		return ENOMEM;
+
+	while (err == 0 && uio_resid(uio) > 0) {
+		uint64_t n = uio_resid(uio);
+
+		sector = uio_offset(uio) / SD_SECTOR_SIZE;
+		if (sector >= count)
+			break;			/* the end of the disk */
+		if (n > SD_RAW_CHUNK)
+			n = SD_RAW_CHUNK;
+		if (n > (count - sector) * SD_SECTOR_SIZE)
+			n = (count - sector) * SD_SECTOR_SIZE;
+		if (uio_rw(uio) == UIO_READ) {
+			err = gSDHCI->readBlocks(base + sector,
+			    (uint32_t)(n / SD_SECTOR_SIZE), buf);
+			if (err == 0)
+				err = uiomove((const char *)buf, (int)n, uio);
+		} else {
+			err = uiomove((const char *)buf, (int)n, uio);
+			if (err == 0)
+				err = gSDHCI->writeBlocks(base + sector,
+				    (uint32_t)(n / SD_SECTOR_SIZE), buf);
+		}
+		if (err < 0)
+			err = -err;
+	}
+	IOFree(buf, SD_RAW_CHUNK);
+	return err;
+}
 
 static int
 sdopen(dev_t dev, int flags, __unused int devtype, __unused struct proc *p)
@@ -1785,7 +1832,7 @@ sdpsize(dev_t dev)
 
 /*
  * MASTER.arm's pseudo-device hook.  By the time bsd_autoconf calls this, VFS
- * (and devfs) are initialised, so the block device can get its /dev/sd0 node.
+ * (and devfs) are initialised, so the block device can get its /dev/disk0 node.
  * The IOKit driver normally starts earlier, before devfs is ready, which is
  * why node creation is deferred to here.
  */

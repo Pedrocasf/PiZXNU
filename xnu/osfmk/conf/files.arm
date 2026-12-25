@@ -16,6 +16,8 @@ osfmk/arm/arm_init.c		standard
 osfmk/arm/atomic.c		standard
 osfmk/arm/locks_arm.c		standard
 osfmk/arm/pmap.c		standard
+osfmk/arm/bsd_arm.c		standard
+osfmk/arm/vfp.c			standard
 osfmk/arm/caches.c		standard
 osfmk/arm/compiler_rt.c		standard
 osfmk/arm/kdp_machdep.c		standard
@@ -26,6 +28,7 @@ osfmk/arm/machine_routines.c	standard
 osfmk/arm/pcb.c		standard
 osfmk/arm/thread_test.c		standard
 osfmk/arm/console_hold.c	standard
+osfmk/arm/console_status.c	standard
 osfmk/arm/trap.c		standard
 osfmk/arm/cswitch.s		standard
 osfmk/arm/vectors.s		standard

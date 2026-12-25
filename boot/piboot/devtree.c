@@ -143,15 +143,55 @@ static struct node *io_device(struct node *armio, const char *name, const char *
 
 static const char root_compat[] = "RaspberryPi,Zero\0BCM2835\0";
 
+/*
+ * iOS picks its settings by device, and a system image only has those of the
+ * device it was made for. The boot argument "iosdev=<board>,<model>", such as
+ * iosdev=N72AP,iPod2,1, puts that name first; ours still follow for drivers.
+ */
+static void root_identity(struct node *root, const char *cmd)
+{
+	static char compat[32 + sizeof(root_compat)], model[32];
+	const char *key = "iosdev=", *p = cmd;
+	uint32_t board = 0, m = 0;
+
+	for (; p && *p; p++) {
+		uint32_t i = 0;
+		if (p != cmd && p[-1] != ' ')
+			continue;
+		while (key[i] && p[i] == key[i])
+			i++;
+		if (key[i] == 0) {
+			p += i;
+			while (*p && *p != ',' && *p != ' ' && board < 31)
+				compat[board++] = *p++;
+			if (*p == ',')
+				p++;
+			while (*p && *p != ' ' && m < sizeof(model) - 1)
+				model[m++] = *p++;
+			break;
+		}
+	}
+	if (board && m) {
+		compat[board++] = 0;
+		model[m] = 0;
+	} else {
+		board = 0;
+		strlcpy_(model, "Raspberry Pi Zero", sizeof(model));
+	}
+	memcpy(compat + board, root_compat, sizeof(root_compat));
+	prop_bytes(root, "compatible", compat, board + sizeof(root_compat));
+	prop_str(root, "model", model);
+}
+
 uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t mem_size,
 		       uint32_t board_rev, uint32_t ramdisk_phys,
-		       uint32_t ramdisk_size, const char *log, uint32_t log_len)
+		       uint32_t ramdisk_size, const char *log, uint32_t log_len,
+		       const char *cmd)
 {
 	npool = 0;
 
 	struct node *root = node_new(0, "device-tree");
-	prop_bytes(root, "compatible", root_compat, sizeof(root_compat));
-	prop_str(root, "model", "Raspberry Pi Zero");
+	root_identity(root, cmd);
 	prop_u32(root, "board-revision", board_rev);
 	prop_u32(root, "#address-cells", 1);
 	prop_u32(root, "#size-cells", 1);
@@ -210,6 +250,7 @@ uint32_t devtree_build(void *buf, uint32_t buflen, uint32_t mem_base, uint32_t m
 	io_device(armio, "gpio", "bcm2835,gpio", BCM2835_GPIO_BASE, 0x1000, 49);
 	io_device(armio, "mailbox", "bcm2835,mbox", BCM2835_MBOX_BASE, 0x40, 65);
 	io_device(armio, "sdhci", "bcm2835,emmc", BCM2835_EMMC_BASE, 0x100, 62);
+	io_device(armio, "display", "bcm2835,hvs", BCM2835_HVS_BASE, 0x6000, -1);
 	io_device(armio, "usb-otg", "synopsys,dwc-otg", BCM2835_USB_BASE, 0x10000, 9);
 
 	out_ptr = buf;

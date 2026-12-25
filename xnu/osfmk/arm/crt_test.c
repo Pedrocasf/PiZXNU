@@ -214,6 +214,30 @@ arm_crt_selftest(unsigned int *failed)
 	CHECK(buf[0] == 0x5a && buf[9] == 0x5a && buf[10] == '\0');
 	memset(buf, 0, 4);
 	CHECK(buf[0] == 0 && buf[3] == 0 && buf[4] == 0x5a);
+	{
+		/* Every small move: sizes, alignments, overlaps each way. */
+		static unsigned char mem[96];
+		int bad = 0;
+		unsigned int from, to, n, i;
+
+		for (from = 0; from < 24; from++)
+			for (to = 0; to < 24; to++)
+				for (n = 0; n <= 64; n += (n < 24) ? 1 : 5) {
+					for (i = 0; i < sizeof(mem); i++)
+						mem[i] = (unsigned char)i;
+					if (n & 1)
+						bcopy(mem + from, mem + to, n);
+					else
+						memmove(mem + to, mem + from, n);
+					for (i = 0; i < sizeof(mem); i++)
+						bad += mem[i] != ((i >= to && i < to + n) ?
+						    i - to + from : i);
+					memset(mem + to, 0xa5, n);
+					for (i = 0; i < sizeof(mem); i++)
+						bad += (mem[i] == 0xa5) != (i >= to && i < to + n);
+				}
+		CHECK(bad == 0);
+	}
 	bcopy(msg, buf2, len);
 	CHECK(memcmp(buf2, msg, len) == 0);
 	CHECK(_OSSwapInt16(0x1234) == 0x3412);

@@ -405,6 +405,17 @@ arm_thread_selftest(boolean_t hold)
 
 	kprintf("thread self-test: start (priority %d)\n", pri);
 
+	/* Needs SCTLR.U; only real hardware tells the difference. */
+	{
+		static uint8_t bytes[12] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11 };
+		volatile uint8_t *p = bytes;
+		uint32_t w, h;
+
+		__asm__ volatile("ldr %0, [%1]" : "=r"(w) : "r"(p + 2) : "memory");
+		__asm__ volatile("ldrh %0, [%1]" : "=r"(h) : "r"(p + 5) : "memory");
+		check(w == 0x05040302 && h == 0x0605, "unaligned loads");
+	}
+
 	check(semaphore_create(kernel_task, &ping_sem[0], SYNC_POLICY_FIFO, 0) ==
 	    KERN_SUCCESS && semaphore_create(kernel_task, &ping_sem[1],
 	    SYNC_POLICY_FIFO, 0) == KERN_SUCCESS, "create semaphores");

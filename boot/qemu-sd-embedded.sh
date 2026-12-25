@@ -20,7 +20,7 @@ for want in "Initrd from embedded image:" \
             "Command line: debug=0x8 serial=3 rd=md0" \
             "PiZXNU: XNU 1504 ARM kernel, running at virtual 0xc" \
             "PiZXNU: starting Mach" "Darwin Kernel Version 10.8.0" \
-            "bsd_autoconf: calling kminit" "BCM2835SDHCI: created /dev/sd0" \
+            "bsd_autoconf: calling kminit" "BCM2835SDHCI: created /dev/disk0" \
             "BSD root: md0" \
             "Process 1 exec of /sbin/launchd failed, errno 2"; do
     if grep -aqF "$want" "$log"; then echo "ok    [sd-embedded] $want"

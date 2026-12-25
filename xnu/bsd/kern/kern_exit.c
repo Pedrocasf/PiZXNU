@@ -223,6 +223,13 @@ exit1(proc_t p, int rv, int *retval)
 	thread_t self = current_thread();
 	struct task *task = p->task;
 	struct uthread *ut;
+#if defined(__arm__)
+	extern int arm_systrace;
+
+	if (arm_systrace)
+		kprintf("SX %d %s by %d: exit %d signal %d\n", p->p_pid, p->p_comm,
+		    proc_selfpid(), WEXITSTATUS(rv), WTERMSIG(rv));
+#endif
 
 	/*
 	 * If a thread in this task has already

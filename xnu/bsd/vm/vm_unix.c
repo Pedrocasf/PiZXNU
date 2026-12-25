@@ -72,6 +72,12 @@
 #include <sys/syslog.h>
 #include <sys/stat.h>
 #include <sys/sysproto.h>
+#include <sys/filedesc.h>
+#include <sys/file_internal.h>
+#include <sys/socket.h>
+#include <sys/socketvar.h>
+#include <sys/protosw.h>
+#include <sys/domain.h>
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 
@@ -843,6 +849,70 @@ out:
 	return 0;
 }
 
+/*
+ * PiZXNU: two calls only iOS has, for apps that went to the background.
+ * SpringBoard makes the first whenever the home screen appears.
+ */
+
+/*
+ * Packs away the memory of a suspended process, or of any if pid is -1. It
+ * is an offer the kernel need not take up, and there is nowhere to pack to.
+ */
+int
+pid_hibernate(struct proc *p __unused, struct pid_hibernate_args *args, int *ret)
+{
+	proc_t	target;
+	int	error = 0;
+
+	if (args->pid >= 0) {
+		target = proc_find(args->pid);
+		if (target == PROC_NULL)
+			error = ESRCH;
+		else {
+			if (!task_for_pid_posix_check(target))
+				error = EPERM;
+			proc_rele(target);
+		}
+	}
+	*ret = 0;
+	return error;
+}
+
+/*
+ * Ends the network connections of a process, so that nothing arrives for it
+ * while it is suspended. Its connections inside this machine stay.
+ */
+int
+pid_shutdown_sockets(struct proc *p __unused, struct pid_shutdown_sockets_args *args, int *ret)
+{
+	struct fileproc	*fp;
+	struct socket	*so;
+	proc_t	target;
+	int	fd;
+
+	*ret = 0;
+	target = proc_find(args->pid);
+	if (target == PROC_NULL)
+		return ESRCH;
+	if (!task_for_pid_posix_check(target)) {
+		proc_rele(target);
+		return EPERM;
+	}
+	for (fd = 0; fd <= target->p_fd->fd_lastfile; fd++) {
+		if (fp_lookup(target, fd, &fp, 0) != 0)
+			continue;
+		if (fp->f_fglob->fg_type == DTYPE_SOCKET) {
+			so = (struct socket *)fp->f_fglob->fg_data;
+			if (so != NULL && (so->so_proto->pr_domain->dom_family == AF_INET ||
+			    so->so_proto->pr_domain->dom_family == AF_INET6))
+				(void)soshutdown(so, SHUT_RDWR);
+		}
+		fp_drop(target, fd, fp, 0);
+	}
+	proc_rele(target);
+	return 0;
+}
+
 static int
 sysctl_settfp_policy(__unused struct sysctl_oid *oidp, void *arg1,
     __unused int arg2, struct sysctl_req *req)
@@ -1153,9 +1223,33 @@ shared_region_map_np(
 	}
 
 	user_mappings = uap->mappings;	/* the mappings, in user space */
+#if defined(__arm__)
+	{
+		/* PiZXNU: iOS before 5.0 has 32-bit mach_vm types in user space. */
+		struct {
+			uint32_t	address;
+			uint32_t	size;
+			uint32_t	file_offset;
+			vm_prot_t	max_prot;
+			vm_prot_t	init_prot;
+		} user32_mappings[SFM_MAX_STACK];
+		unsigned int i;
+
+		error = copyin(user_mappings, user32_mappings,
+			       mappings_count * sizeof (user32_mappings[0]));
+		for (i = 0; error == 0 && i < mappings_count; i++) {
+			mappings[i].sfm_address = user32_mappings[i].address;
+			mappings[i].sfm_size = user32_mappings[i].size;
+			mappings[i].sfm_file_offset = user32_mappings[i].file_offset;
+			mappings[i].sfm_max_prot = user32_mappings[i].max_prot;
+			mappings[i].sfm_init_prot = user32_mappings[i].init_prot;
+		}
+	}
+#else
 	error = copyin(user_mappings,
 		       mappings,
 		       mappings_size);
+#endif
 	if (error) {
 		SHARED_REGION_TRACE_ERROR(
 			("shared_region: %p [%d(%s)] map(%p:'%s'): "

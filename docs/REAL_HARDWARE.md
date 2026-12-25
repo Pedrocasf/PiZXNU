@@ -29,6 +29,9 @@ full kernel over USB and `threadtest=2` reported
 `thread self-test: ok (21 checks)` on the board. Why USB worked without this
 on 2026-12-18 and 19 is not known.
 
+To run the system call test on the board: `make systest-image`, then
+`tools/piload --piboot build/kernel.sys.img`.
+
 ## Full kernel and HFS+ ramdisk
 
 `make sdcard-full` builds `build/sdcard-full/` with the firmware files,
@@ -60,13 +63,13 @@ boots this embedded-ramdisk SD image in QEMU with an SD card attached
 ## SDHCI disk
 
 The full kernel contains a BCM2835 EMMC/SDHCI driver. It probes the
-controller, identifies the card, and exposes the whole microSD card as `sd0`
-and `/dev/sd0`. The driver is in the full kernel image, so it is active
+controller, identifies the card, and exposes the whole microSD card as `disk0`
+and `/dev/disk0`. The driver is in the full kernel image, so it is active
 whenever that kernel runs; the storage path has so far been verified in QEMU,
 not on the real board.
 
 The driver parses the four primary MBR entries and exposes valid partitions
-as `sd0s1`–`sd0s4`. It checks offset 1024 of each partition for HFS/HFS+;
+as `disk0s1`–`disk0s4`. It checks offset 1024 of each partition for HFS/HFS+;
 a partition with the HFS+ signature gets `Content = Apple_HFS` and the
 default root selection can find it. This is the useful layout on a real Pi:
 an MBR card with a FAT boot partition (for the firmware) and an HFS+ root
@@ -80,6 +83,43 @@ yet; once it is, the HFS+ partition on the card can become the root.
 `make test-sd` checks the raw whole-card path in QEMU, and `make test-sd-mbr`
 checks the primary-MBR partition path with a FAT partition and an HFS+
 partition.
+
+## A card with iOS on it
+
+This needs your own decrypted iOS 4.2.1 system image (HFSX). Neither it nor
+the card image may be added to this repository; `ios-files/` is ignored by Git.
+
+```
+make sdcard-ios
+python3 tools/make-ios-sd.py --system ios-files/img/5.hfsx \
+    --boot build/sdcard-ios -o ios-files/ios-card.img
+IOS_CARD=ios-files/ios-card.img IOS_SCREEN="62 68" boot/qemu-ios.sh
+```
+
+The image has three partitions: FAT32 with the firmware and `kernel.img`, the
+iOS system, and its data. Write it to the whole card (1 GB or more) with a
+tool such as Raspberry Pi Imager ("Use custom"). **This erases the card.**
+
+The firmware reads the first partition, but iOS wants its volumes at `disk0s1`
+and `disk0s2`. With the boot argument `hfsfirst=1` the SD driver numbers the
+HFS partitions first. This and the other arguments are inside `kernel.img`
+(`IOS_ARGS` in the Makefile), because the firmware passes none.
+
+iOS turns the screen off about 10 seconds after its activation screen appears;
+the log then says `AppleM2CLCD: turned off`. This happened on a real Pi Zero
+v1.3 on 2026-12-25, about 80 to 120 seconds after the start.
+
+Unplugging the Pi leaves the data volume "dirty", so the next start takes
+longer: iOS checks both volumes in full first. If that check fails, launchd
+restarts the machine, over and over.
+
+New kernels don't need the card: `tools/piload --piboot build/kernel.ios.img`
+restarts the running system and sends one over USB.
+
+If iOS seems stuck, Ctrl-T on the console (or `tools/piload --status 60`)
+prints a report on every thread: state, what it waits for, user and kernel
+addresses. It comes from its own timer interrupt, which also answers the USB
+host, so it works even when nothing else runs.
 
 ## What you need
 

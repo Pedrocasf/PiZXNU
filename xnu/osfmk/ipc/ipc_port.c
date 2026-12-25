@@ -1001,7 +1001,7 @@ ipc_port_copyout_send(
 /*
  *	Routine:	ipc_port_release_send
  *	Purpose:
- *		Release a (valid) naked send right.
+ *		Release a naked send right, if there is one.
  *		Consumes a ref for the port.
  *	Conditions:
  *		Nothing locked.
@@ -1014,7 +1014,13 @@ ipc_port_release_send(
 	ipc_port_t nsrequest = IP_NULL;
 	mach_port_mscount_t mscount;
 
-	assert(IP_VALID(port));
+	/*
+	 * PiZXNU: the code MIG makes gives back every port argument of a
+	 * call, and a caller may have passed none (or a dead one). Later
+	 * versions of xnu return here too.
+	 */
+	if (!IP_VALID(port))
+		return;
 
 	ip_lock(port);
 	ip_release(port);

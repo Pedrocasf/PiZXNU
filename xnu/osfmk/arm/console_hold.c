@@ -69,16 +69,33 @@ arm_console_hold(boolean_t ok, const char *msg)
 	static const char reset_magic[] = PIZXNU_RESET_MAGIC;
 	unsigned int match = 0;
 	enum usbser_state last;
-	uint32_t opened_at = 0;
+	uint32_t opened_at, start;
 	boolean_t repeat = FALSE;
 
 	(void)ml_set_interrupts_enabled(FALSE);
 
-	/* The host may have given up on us while nobody polled: replug. */
-	usbser_shutdown(200000);
-	(void)usbser_init(ARM_EARLY_IO_P2V(BCM2835_USB_BASE),
-	    ARM_EARLY_IO_P2V(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO));
+	/*
+	 * A short run can end while the host is still opening the port, and
+	 * unplugging then would lose the log it is about to read. Only if it
+	 * reads nothing for a while has it given up on us, as nobody polled:
+	 * replug, which keeps the unread output.
+	 */
+	start = pe_arm_now_us();
+	while (usbser_state() != USBSER_OFF && pe_arm_now_us() - start < 4000000) {
+		usbser_poll();
+		if (usbser_state() == USBSER_OPEN && usbser_pending() == 0 &&
+		    pe_arm_now_us() - start > 300000) {
+			repeat = TRUE;
+			break;
+		}
+	}
+	if (!repeat) {
+		usbser_shutdown(0);
+		(void)usbser_init(ARM_EARLY_IO_P2V(BCM2835_USB_BASE),
+		    ARM_EARLY_IO_P2V(BCM2835_SYSTIMER_BASE + SYSTIMER_CLO));
+	}
 	last = usbser_state();
+	opened_at = pe_arm_now_us();
 	hold_puts("[hold] kernel stopped; send a new one with tools/piload\n");
 
 	for (;;) {

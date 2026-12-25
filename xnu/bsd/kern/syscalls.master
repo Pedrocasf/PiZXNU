@@ -654,3 +654,5 @@
 432	AUE_NULL	ALL	{ int nosys(void); } 
 433	AUE_NULL	ALL	{ int nosys(void); } 
 #endif
+434	AUE_NULL	ALL	{ int pid_hibernate(int pid); } 
+435	AUE_NULL	ALL	{ int pid_shutdown_sockets(int pid, int level); } 

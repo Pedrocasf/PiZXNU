@@ -12,14 +12,17 @@
 #                reaches BSD init
 #   make test-threads  boot it with threadtest=1: context switches, kernel
 #                preemption and user-mode code (osfmk/arm/thread_test.c)
+#   make test-syscalls  boot it with user/systest.c as /sbin/launchd: system calls,
+#                Mach traps, fork, exec and faults in user programs
+#   make systest-image  build/kernel.sys.img: the same test for a real Pi
 #   make threadtest-image  build/kernel.threads.img: the same test for a real Pi;
 #                run it with tools/piload --piboot build/kernel.threads.img
 #   make usbdiag-image  build/kernel.usbdiag.img: a PiBoot that blinks how far
 #                the USB connection gets (boot/piboot/usbdiag.c)
 #   make test-sd    boot it with the HFS+ image as a raw SD card and check that
-#                the SDHCI driver mounts it as sd0
+#                the SDHCI driver mounts it as disk0
 #   make test-sd-mbr  boot it with an MBR disk whose second primary partition is
-#                the HFS+ image and check that it mounts as sd0s2
+#                the HFS+ image and check that it mounts as disk0s2
 #   make test-sd-embedded  boot the SD-card PiBoot image with the HFS+ ramdisk
 #                embedded and check that it mounts as md0
 #   make sdcard-full  build/sdcard-full/: the full kernel and ramdisk embedded in
@@ -77,7 +80,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads threadtest-image usbdiag-image test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image test-syscalls test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -171,6 +174,27 @@ $(BUILD)/piboot_threads.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS
 $(BUILD)/kernel.threads.img: $(BUILD)/piboot_threads.elf
 	llvm-objcopy -O binary $< $@
 
+# For a card with iOS on it (tools/make-ios-sd.py --boot): the firmware passes
+# no arguments on the real Pi, so they are in the image.
+IOS_ARGS ?= rd=disk0s1 hfsfirst=1 iosdev=N72AP,iPod2,1
+$(BUILD)/piboot/main_ios.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS)"' -c $< -o $@
+
+$(BUILD)/piboot_ios.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_ios.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.ios.img: $(BUILD)/piboot_ios.elf
+	llvm-objcopy -O binary $< $@
+
+# The boot partition's files for that card.
+sdcard-ios: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	$(MAKE) $(BUILD)/kernel.ios.img
+	rm -rf $(BUILD)/sdcard-ios && mkdir -p $(BUILD)/sdcard-ios
+	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
+	   $(BUILD)/sdcard-ios/
+	cp $(BUILD)/kernel.ios.img $(BUILD)/sdcard-ios/kernel.img
+
 # PiBoot with USB diagnostics on the LED and a load window that stays open.
 $(BUILD)/piboot/main_usbdiag.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
 	@mkdir -p $(dir $@)
@@ -186,6 +210,31 @@ usbdiag-image: $(BUILD)/kernel.usbdiag.img
 
 threadtest-image: full
 	$(MAKE) $(BUILD)/kernel.threads.img
+
+# System calls: user/systest.c as /sbin/launchd on its own ramdisk.
+$(BUILD)/systest: user/systest.c
+	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
+	    -Os -Wall -Wextra -c -o $@.o $<
+	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
+
+$(BUILD)/ramdisk.sys.img: $(BUILD)/systest tools/make-hfs-ramdisk.py
+	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/systest --size-mb 1 --output $@
+
+$(BUILD)/piboot/ramdisk_blob_sys.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.sys.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.sys.img"' -c $< -o $@
+
+$(BUILD)/piboot_sys.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_sys.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.sys.img: $(BUILD)/piboot_sys.elf
+	llvm-objcopy -O binary $< $@
+
+systest-image: full
+	$(MAKE) $(BUILD)/kernel.sys.img
+
+test-syscalls: full $(BUILD)/ramdisk.sys.img
+	boot/qemu-syscalls.sh
 
 test-threads: full $(RAMDISK_IMG)
 	boot/qemu-threads.sh
