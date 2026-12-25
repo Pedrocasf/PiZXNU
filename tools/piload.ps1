@@ -18,7 +18,8 @@ param(
     [int]$Baud = 115200,
     [int]$Wait = 30,            # seconds to wait for the port to appear
     [switch]$PiBoot,
-    [switch]$NoMonitor
+    [switch]$NoMonitor,
+    [string]$Status = ""        # seconds after sending: ask for thread reports (Ctrl-T)
 )
 $ErrorActionPreference = "Stop"
 
@@ -212,6 +213,8 @@ if ($NoMonitor) { Close-Pi; exit 0 }
 $keys = $true
 try { $null = [Console]::KeyAvailable } catch { $keys = $false }
 Note ($(if ($keys) { "console; Ctrl-C quits" } else { "console (output only: no keyboard here); Ctrl-C quits" }))
+$statusAt = @($Status -split ',' | Where-Object { $_ } | ForEach-Object { [double]$_ })
+$monitorStart = Get-Date
 try {
     while ($true) {
         try {
@@ -221,6 +224,10 @@ try {
             }
             $null = Read-Pi 50
             if ($script:pending.Length) { [Console]::Out.Write($script:pending); $script:pending = "" }
+            if ($statusAt.Count -and ((Get-Date) - $monitorStart).TotalSeconds -ge $statusAt[0]) {
+                $statusAt = @($statusAt | Select-Object -Skip 1)
+                $script:sp.Write([string][char]0x14)
+            }
             while ($keys -and [Console]::KeyAvailable) {
                 $k = [Console]::ReadKey($true)
                 if ($k.KeyChar -ne [char]0) { $script:sp.Write([string]$k.KeyChar) }

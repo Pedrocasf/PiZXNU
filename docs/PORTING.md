@@ -674,8 +674,8 @@ when phase 5 starts.
      the image nor anything in it belongs in this repository). dyld maps the
      shared cache, launchd starts launchctl, `fsck_hfs` checks both volumes,
      `/private/var` is mounted read-write, and launchd starts the services in
-     `/System/Library/LaunchDaemons`, SpringBoard among them. This has not been
-     tried on a real Pi.
+     `/System/Library/LaunchDaemons`, SpringBoard among them. The same runs on
+     a real Pi Zero from its SD card (docs/REAL_HARDWARE.md).
    - Before iOS 5 the `mach_vm_*` types are 32-bit in MIG messages, and
      `shared_region_map_np` takes 32-bit mappings; the kernel converts both.
    - iOS expects its volumes at `/dev/disk0s1` and `/dev/disk0s2`, and fsck

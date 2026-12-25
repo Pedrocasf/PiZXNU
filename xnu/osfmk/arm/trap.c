@@ -283,18 +283,21 @@ sleh_abort(arm_saved_state_t *state, int type)
 	}
 }
 
+extern void	arm_console_tick_intr(arm_saved_state_t *state);
+
 void
 sleh_irq(arm_saved_state_t *state)
 {
 	struct cpu_data *cpu = arm_cpu_datap();
 	uint32_t pending;
 
-	(void)state;
 	cpu->cpu_interrupt_level++;
 
 	pending = arm_irq_pending1();
 	if (pending & BCM2835_IRQ_SYSTIMER1)
 		rtclock_intr();
+	if (pending & BCM2835_IRQ_SYSTIMER3)
+		arm_console_tick_intr(state);
 
 	cpu->cpu_interrupt_level--;
 

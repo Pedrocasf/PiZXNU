@@ -106,7 +106,20 @@ HFS partitions first. This and the other arguments are inside `kernel.img`
 (`IOS_ARGS` in the Makefile), because the firmware passes none.
 
 iOS turns the screen off about 10 seconds after its activation screen appears;
-the log then says `AppleM2CLCD: turned off`.
+the log then says `AppleM2CLCD: turned off`. This happened on a real Pi Zero
+v1.3 on 2026-12-25, about 80 to 120 seconds after the start.
+
+Unplugging the Pi leaves the data volume "dirty", so the next start takes
+longer: iOS checks both volumes in full first. If that check fails, launchd
+restarts the machine, over and over.
+
+New kernels don't need the card: `tools/piload --piboot build/kernel.ios.img`
+restarts the running system and sends one over USB.
+
+If iOS seems stuck, Ctrl-T on the console (or `tools/piload --status 60`)
+prints a report on every thread: state, what it waits for, user and kernel
+addresses. It comes from its own timer interrupt, which also answers the USB
+host, so it works even when nothing else runs.
 
 ## What you need
 

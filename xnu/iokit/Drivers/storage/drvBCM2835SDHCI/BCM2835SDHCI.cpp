@@ -154,6 +154,9 @@ extern "C" int devfs_is_ready(void);
 #define SD_SECTOR_SIZE			512
 #define SD_MAX_TRANSFER_BLOCKS		128
 
+/* A card may be busy for up to 500 ms after a write (SD 3.0, 4.6.2). */
+#define SD_DATA_TIMEOUT_US		1000000
+
 /* Primary MBR partition table. */
 #define MBR_SIGNATURE_OFFSET		510
 #define MBR_PARTITION_TABLE_OFFSET	446
@@ -604,7 +607,7 @@ BCM2835SDHCI::setClock(uint32_t target_hz)
 	uint32_t start;
 	uint16_t version;
 
-	if (!waitInhibit(20000))
+	if (!waitInhibit(SD_DATA_TIMEOUT_US))
 		return false;
 
 	regWrite16(SDHCI_CLOCK_CONTROL, 0);
@@ -736,7 +739,7 @@ BCM2835SDHCI::command(uint8_t index, uint32_t arg, uint8_t resp_type,
 	uint32_t word;
 	int err;
 
-	if (!waitInhibit(20000))
+	if (!waitInhibit(SD_DATA_TIMEOUT_US))
 		return -EBUSY;
 
 	regWrite32(SDHCI_INT_STATUS, 0xFFFFFFFFu);
@@ -803,7 +806,7 @@ BCM2835SDHCI::transferData(bool read, uint32_t blocks, void *data)
 	int err;
 
 	for (i = 0; i < blocks; i++) {
-		err = waitStatus(want, 100000, NULL);
+		err = waitStatus(want, SD_DATA_TIMEOUT_US, NULL);
 		if (err) {
 			resetCmdData();
 			return err;
@@ -826,7 +829,8 @@ BCM2835SDHCI::transferData(bool read, uint32_t blocks, void *data)
 		p += SD_SECTOR_SIZE;
 	}
 
-	err = waitStatus(SDHCI_INT_XFER_COMPLETE, 100000, NULL);
+	err = waitStatus(SDHCI_INT_XFER_COMPLETE,
+	    SD_DATA_TIMEOUT_US, NULL);
 	if (err) {
 		resetCmdData();
 		return err;
@@ -863,16 +867,22 @@ BCM2835SDHCI::readSectorsLocked(uint64_t sector, uint32_t count, void *data)
 		err = command(n > 1 ? SD_CMD_READ_MULTIPLE_BLOCK :
 		    SD_CMD_READ_SINGLE_BLOCK, arg,
 		    SDHCI_CMD_RESP_SHORT, true, true, true, true, n, resp);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: read of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 		if (resp[0] & SD_R1_ERRORS) {
 			resetCmdData();
 			return -EIO;
 		}
 
 		err = transferData(true, n, p);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: read of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 
 		sector += n;
 		count -= n;
@@ -904,16 +914,22 @@ BCM2835SDHCI::writeSectorsLocked(uint64_t sector, uint32_t count,
 		err = command(n > 1 ? SD_CMD_WRITE_MULTIPLE_BLOCK :
 		    SD_CMD_WRITE_SINGLE_BLOCK, arg,
 		    SDHCI_CMD_RESP_SHORT, true, true, true, false, n, resp);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: write of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 		if (resp[0] & SD_R1_ERRORS) {
 			resetCmdData();
 			return -EIO;
 		}
 
 		err = transferData(false, n, (void *)p);
-		if (err)
+		if (err) {
+			IOLog("BCM2835SDHCI: write of %u at %llu failed (%d)\n",
+			    n, sector, err);
 			return err;
+		}
 
 		sector += n;
 		count -= n;

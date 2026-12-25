@@ -212,22 +212,22 @@ def catalog_thread_record(record_type, parent_id, name):
 
 
 def build_extents_btree():
+    # An empty tree is only its header node: fsck_hfs rejects an empty leaf.
     header = build_header_node(
         BLOCK_SIZE,
-        tree_depth=1,
-        root_node=1,
+        tree_depth=0,
+        root_node=0,
         leaf_records=0,
-        first_leaf=1,
-        last_leaf=1,
+        first_leaf=0,
+        last_leaf=0,
         max_key_length=KHFSPLUS_EXTENT_KEY_MAX,
         total_nodes=2,
-        free_nodes=0,
+        free_nodes=1,
         btree_type=0,
         key_compare_type=0,
-        attributes=0,
+        attributes=KBF_BIG_KEYS_MASK,
     )
-    leaf = build_leaf_node(BLOCK_SIZE, [])
-    return header + leaf
+    return header + bytes(BLOCK_SIZE)
 
 
 def build_catalog_btree(volume_name, date, init_size=0):
