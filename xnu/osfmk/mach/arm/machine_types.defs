@@ -100,9 +100,25 @@ type vm_size_t = natural_t;
  * maximum pointer, offset, etc... supported on the
  * platform.
  */
+#if	KERNEL_SERVER
+/*
+ * PiZXNU: iOS before 5.0 has 32-bit mach_vm types in user space, and so in
+ * messages, but they are 64-bit in this kernel (see vm_types.h).
+ */
+#define MACH_VM_WIRE_TYPE					\
+	uint32_t						\
+	ctype: uint32_t						\
+	intran: uint64_t mach_vm_from_wire(uint32_t)		\
+	outtran: uint32_t mach_vm_to_wire(uint64_t)
+
+type mach_vm_address_t = MACH_VM_WIRE_TYPE;
+type mach_vm_offset_t = MACH_VM_WIRE_TYPE;
+type mach_vm_size_t = MACH_VM_WIRE_TYPE;
+#else
 type mach_vm_address_t = uint64_t;
 type mach_vm_offset_t = uint64_t;
 type mach_vm_size_t = uint64_t;
+#endif
 
 #if	MACH_IPC_COMPAT
 /*

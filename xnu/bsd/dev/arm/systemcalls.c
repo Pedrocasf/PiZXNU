@@ -65,6 +65,46 @@
 
 extern void	throttle_lowpri_io(boolean_t);
 
+/*
+ * Boot argument systrace: 1 logs system calls and exceptions of user
+ * programs to the serial port, 2 Mach traps too. tools/systrace.py adds the
+ * names. osfmk/arm/bsd_arm.c has the rest.
+ */
+extern int	arm_systrace;
+
+static void
+trace_enter(proc_t p, unsigned int code, const uint32_t *args, uint32_t lr)
+{
+	char path[128];
+	size_t len;
+	uint32_t addr = 0;
+
+	switch (code) {
+	case 5: case 9: case 10: case 12: case 33: case 34: case 56: case 57:
+	case 58: case 59: case 128: case 136: case 137: case 157: case 188:
+	case 190: case 191: case 220: case 226: case 234: case 338: case 340:
+	case 345: case 398: case 15: case 16:
+		addr = args[0];
+		break;
+	case 167: case 244:
+		addr = args[1];
+		break;
+	}
+	path[0] = 0;
+	if ((code == 4 || code == 397) && args[2] != 0) {	/* write */
+		len = MIN(args[2], sizeof(path) - 1);
+		if (copyin((user_addr_t)args[1], path, len))
+			len = 0;
+		path[len] = 0;
+	}
+	if (addr != 0 && copyinstr((user_addr_t)addr, path, sizeof(path), &len))
+		path[sizeof(path) - 1] = 0;
+	kprintf("SC> %d.%x %u %x %x %x %x %x %x lr %x %s\n", p->p_pid,
+	    (unsigned int)current_thread() & 0xffffff, code, args[0], args[1],
+	    args[2], args[3], args[4], args[5], lr,
+	    path);
+}
+
 static struct sysent *
 syscall_entry(const arm_saved_state_t *state, unsigned int *codep)
 {
@@ -111,6 +151,11 @@ syscall_finish(arm_saved_state_t *state, struct uthread *ut, proc_t p,
 		}
 	}
 
+	if (arm_systrace)
+		kprintf("SC< %d.%x %u err %d ret %x %x\n", p ? p->p_pid : -1,
+		    (unsigned int)current_thread() & 0xffffff, code, error,
+		    ut->uu_rval[0], ut->uu_rval[1]);
+
 	ut->uu_flag &= ~UT_NOTCANCELPT;
 #if DEBUG
 	syscall_exit_funnelcheck();
@@ -154,6 +199,8 @@ unix_syscall(arm_saved_state_t *state)
 		thread_exception_return();
 		/*NOTREACHED*/
 	}
+	if (arm_systrace)
+		trace_enter(p, code, (uint32_t *)ut->uu_arg, state->lr);
 	if (code != 180) {
 		uint32_t *ip = (uint32_t *)ut->uu_arg;
 

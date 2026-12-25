@@ -147,9 +147,12 @@ def build_header_node(node_size, tree_depth, root_node, leaf_records,
         *([0] * 16),        # reserved3
     )
     # Record 1 is the 128-byte user-data record at 120 (zero).
-    # Record 2 is the map record at 248; eight bytes is plenty for two nodes.
+    # Record 2 is the map record, in the rest of the node: a bit per node,
+    # set for those in use.
     map_offset = 248
-    free_offset = 256
+    free_offset = node_size - 8
+    for node in range(total_nodes - free_nodes):
+        buf[map_offset + node // 8] |= 0x80 >> (node % 8)
     offsets = [14, 120, map_offset]
     write_offset_table(buf, offsets, free_offset)
     return bytes(buf)

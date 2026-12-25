@@ -63,13 +63,13 @@ boots this embedded-ramdisk SD image in QEMU with an SD card attached
 ## SDHCI disk
 
 The full kernel contains a BCM2835 EMMC/SDHCI driver. It probes the
-controller, identifies the card, and exposes the whole microSD card as `sd0`
-and `/dev/sd0`. The driver is in the full kernel image, so it is active
+controller, identifies the card, and exposes the whole microSD card as `disk0`
+and `/dev/disk0`. The driver is in the full kernel image, so it is active
 whenever that kernel runs; the storage path has so far been verified in QEMU,
 not on the real board.
 
 The driver parses the four primary MBR entries and exposes valid partitions
-as `sd0s1`–`sd0s4`. It checks offset 1024 of each partition for HFS/HFS+;
+as `disk0s1`–`disk0s4`. It checks offset 1024 of each partition for HFS/HFS+;
 a partition with the HFS+ signature gets `Content = Apple_HFS` and the
 default root selection can find it. This is the useful layout on a real Pi:
 an MBR card with a FAT boot partition (for the firmware) and an HFS+ root

@@ -129,8 +129,7 @@ typedef	natural_t		vm_size_t;
  * PiZXNU: inside the kernel these are 64-bit, as on 1504's 32-bit i386
  * kernel, because 1504's machine-independent code assumes so (sysctls,
  * vm_map arithmetic). iOS before 5.0 has a 32-bit mach_vm_address_t in user
- * space (below); the MIG wire types in machine_types.defs must match that
- * for iOS 4.2.1 (phase 5).
+ * space (below), and machine_types.defs has them so in messages.
  */
 typedef uint64_t		mach_vm_address_t;
 typedef uint64_t		mach_vm_offset_t;
@@ -166,6 +165,10 @@ typedef vm_offset_t		mach_port_context_t;
 #ifdef MACH_KERNEL_PRIVATE
 typedef vm32_offset_t		mach_port_context32_t;
 typedef mach_vm_offset_t	mach_port_context64_t;
+
+/* Conversions for MIG's server stubs; see machine_types.defs. */
+#define mach_vm_from_wire(x)	((uint64_t)(uint32_t)(x))
+#define mach_vm_to_wire(x)	((uint32_t)(x))
 #endif
 
 #endif	/* ASSEMBLER */

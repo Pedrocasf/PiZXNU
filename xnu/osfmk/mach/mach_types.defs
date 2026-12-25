@@ -430,7 +430,12 @@ type vm_region_recurse_info_t	= array[*:19] of int;
 type vm_page_info_flavor_t	= int;
 type vm_page_info_t		= array[*:32] of int;
 
+#if	defined(__arm__) && KERNEL_SERVER
+/* No conversion for arrays: this one is not iOS 4's layout. */
+type mach_vm_read_entry_t = array[512] of uint64_t;
+#else
 type mach_vm_read_entry_t = array[512] of mach_vm_offset_t;
+#endif
 type vm_read_entry_t = array[512] of vm_offset_t;
 #if VM32_SUPPORT
 type vm32_read_entry_t = array[512] of vm32_offset_t;

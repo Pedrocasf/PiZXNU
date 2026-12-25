@@ -1153,9 +1153,33 @@ shared_region_map_np(
 	}
 
 	user_mappings = uap->mappings;	/* the mappings, in user space */
+#if defined(__arm__)
+	{
+		/* PiZXNU: iOS before 5.0 has 32-bit mach_vm types in user space. */
+		struct {
+			uint32_t	address;
+			uint32_t	size;
+			uint32_t	file_offset;
+			vm_prot_t	max_prot;
+			vm_prot_t	init_prot;
+		} user32_mappings[SFM_MAX_STACK];
+		unsigned int i;
+
+		error = copyin(user_mappings, user32_mappings,
+			       mappings_count * sizeof (user32_mappings[0]));
+		for (i = 0; error == 0 && i < mappings_count; i++) {
+			mappings[i].sfm_address = user32_mappings[i].address;
+			mappings[i].sfm_size = user32_mappings[i].size;
+			mappings[i].sfm_file_offset = user32_mappings[i].file_offset;
+			mappings[i].sfm_max_prot = user32_mappings[i].max_prot;
+			mappings[i].sfm_init_prot = user32_mappings[i].init_prot;
+		}
+	}
+#else
 	error = copyin(user_mappings,
 		       mappings,
 		       mappings_size);
+#endif
 	if (error) {
 		SHARED_REGION_TRACE_ERROR(
 			("shared_region: %p [%d(%s)] map(%p:'%s'): "

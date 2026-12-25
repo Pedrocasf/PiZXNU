@@ -624,16 +624,16 @@ when phase 5 starts.
      capacities and does PIO transfers with CMD17/18/24/25; multi-block
      transfers use auto CMD12. Register accesses are aligned 32-bit words with
      the BCM2835 two-SD-clock write delay.
-   - The card is exposed as BSD `sd0` through a `bdevsw` entry with
+   - The card is exposed as BSD `disk0` through a `bdevsw` entry with
      `DKIOCGET/SETBLOCKSIZE`, block-count, physical-block-size, writability
      and transfer-limit ioctls. A minimal `IOMedia` service carries `BSD
      Name`/`BSD Major`/`BSD Minor`, `Content = Apple_HFS` when the raw
      HFS/HFS+/HFSX signature is at offset 1024, and size/block-size
-     properties, so `IOFindBSDRoot()` can find it. `/dev/sd0` is made by the
+     properties, so `IOFindBSDRoot()` can find it. `/dev/disk0` is made by the
      `bcm2835_sdhci_devfs_init` pseudo-device hook after VFS init, because
      the IOKit driver starts before devfs is ready.
    - The driver reads the four primary MBR entries from sector 0 and
-     exposes each valid partition as `sd0s1`–`sd0s4` (child `IOMedia` plus
+     exposes each valid partition as `disk0s1`–`disk0s4` (child `IOMedia` plus
      BSD minor 1–4, with `Base` and `Size`). It checks offset 1024 of each
      partition for the HFS/HFS+/HFSX signature and sets
      `Content = Apple_HFS` on that partition; the whole-disk media has
@@ -641,20 +641,21 @@ when phase 5 starts.
      now implements the family-specific `Content`/`Whole`/`Leaf` matching,
      which `IOFindBSDRoot()`'s default `Content = Apple_HFS` wait relies on.
    - `make test-sd` boots the full kernel with the HFS+ image attached as a
-     raw SD card, no initrd, and `rd=sd0`. It checks the driver's card
-     summary, `/dev/sd0`, the IOMedia boot-device path, `BSD root: sd0` and
+     raw SD card, no initrd, and `rd=disk0`. It checks the driver's card
+     summary, `/dev/disk0`, the IOMedia boot-device path, `BSD root: disk0` and
      the expected launchd failure. The raw whole-disk path was also tested
      with a sparse 4 GiB SDHC image.
    - `make test-sd-mbr` wraps the HFS+ image in an MBR disk with a FAT
      partition and an HFS+ partition, boots with no `rd=`, and checks that
-     the driver finds `sd0s2` through `Content = Apple_HFS`, creates
-     `/dev/sd0s2`, and mounts it as the root. Both tests end at the expected
+     the driver finds `disk0s2` through `Content = Apple_HFS`, creates
+     `/dev/disk0s2`, and mounts it as the root. Both tests end at the expected
      launchd failure, and a temporary read/write-readback self-test passed
      for SDSC and SDHC.
-   - Limitations: primary MBR partitions only (`sd0s1`–`sd0s4`); GPT and
+   - Limitations: primary MBR partitions only (`disk0s1`–`disk0s4`); GPT and
      extended/logical partitions are not supported. The bus is 1-bit, I/O is
      PIO rather than DMA, there is no card-detect interrupt or removal
-     handling, and the read-only root mount does not exercise writes. The
+     handling. A microSD card has no write-protect switch, so the driver
+     always treats it as writable. The
      BCM2835's separate SDHOST controller is still unused. On a real Pi,
      `make sdcard-full` still boots the HFS+ ramdisk until userland exists;
      there is no FAT driver for the card's boot partition.
@@ -665,6 +666,26 @@ when phase 5 starts.
 5. **iOS userland.** System call and Mach trap tables to match iOS 4.2.1,
    thread state, the commpage, then running dyld and launchd from an iOS
    4.2.1 `armv6` root filesystem.
+   - iOS 4.2.1's own dyld and launchd run in QEMU from the user's system
+     image (`boot/qemu-ios.sh`, image made by `tools/make-ios-sd.py`; neither
+     the image nor anything in it belongs in this repository). dyld maps the
+     shared cache, launchd starts launchctl, `fsck_hfs` checks both volumes,
+     `/private/var` is mounted read-write, and launchd starts the services in
+     `/System/Library/LaunchDaemons`, SpringBoard among them. This has not been
+     tried on a real Pi.
+   - Before iOS 5 the `mach_vm_*` types are 32-bit in MIG messages, and
+     `shared_region_map_np` takes 32-bit mappings; the kernel converts both.
+   - iOS expects its volumes at `/dev/disk0s1` and `/dev/disk0s2`, and fsck
+     uses the raw devices, so the SD driver provides `disk0` and `rdisk0`.
+     Writing through `rdisk0` has not been tested.
+   - `bcopy()` has to handle overlapping areas. It did not, which corrupted
+     HFS catalog nodes on the first real write to a volume.
+   - Boot argument `systrace=1` logs every system call and user exception,
+     `systrace=2` also Mach traps; `tools/systrace.py` adds the names.
+   - Known gaps: `configd` crashes in its PowerManagement plug-in and is
+     restarted, SpringBoard is restarted too (cause not yet known),
+     `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
+     `sysctl` and `proc_info` requests return `ENOTSUP`.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG), framebuffer through
    the mailbox, and input remain.

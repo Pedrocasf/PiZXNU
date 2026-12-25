@@ -20,9 +20,9 @@
 #   make usbdiag-image  build/kernel.usbdiag.img: a PiBoot that blinks how far
 #                the USB connection gets (boot/piboot/usbdiag.c)
 #   make test-sd    boot it with the HFS+ image as a raw SD card and check that
-#                the SDHCI driver mounts it as sd0
+#                the SDHCI driver mounts it as disk0
 #   make test-sd-mbr  boot it with an MBR disk whose second primary partition is
-#                the HFS+ image and check that it mounts as sd0s2
+#                the HFS+ image and check that it mounts as disk0s2
 #   make test-sd-embedded  boot the SD-card PiBoot image with the HFS+ ramdisk
 #                embedded and check that it mounts as md0
 #   make sdcard-full  build/sdcard-full/: the full kernel and ramdisk embedded in

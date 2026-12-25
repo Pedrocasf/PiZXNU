@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Make an SD card image with iOS's two HFS partitions for boot/qemu-ios.sh.
+
+    partition 1 (disk0s1)  the system, the user's own decrypted HFSX image
+    partition 2 (disk0s2)  user data (/private/var)
+
+The result holds Apple's files: it belongs in ios-files/, which Git ignores.
+"""
+
+import argparse
+import importlib.util
+import os
+import shutil
+import struct
+from datetime import datetime, timezone
+
+spec = importlib.util.spec_from_file_location(
+    "hfs", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "make-hfs-ramdisk.py"))
+hfs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hfs)
+
+SECTOR = 512
+START = 2048
+
+
+MOBILE = 501
+# /private/var as iOS 4.2.1 ships it: path, mode, owner.
+DATA_DIRS = [(p, 0o755, 0) for p in (
+    "Keychains", "Managed Preferences", "Managed Preferences/mobile",
+    "MobileDevice", "MobileDevice/ProvisioningProfiles", "audit", "db",
+    "db/launchd.db", "db/launchd.db/com.apple.launchd", "db/timezone", "ea",
+    "empty", "folders", "log", "log/asl", "log/ppp", "log/sa", "logs", "msgs",
+    "preferences", "root", "root/Library", "root/Library/Preferences", "run",
+    "spool", "spool/mdt", "vm", "wireless", "wireless/Library")]
+DATA_DIRS += [("tmp", 0o1777, 0)]
+DATA_DIRS += [(p, 0o755, MOBILE) for p in (
+    "mobile", "mobile/Applications", "mobile/Library",
+    "mobile/Library/AddressBook", "mobile/Library/Caches",
+    "mobile/Library/Cookies", "mobile/Library/Inboxes",
+    "mobile/Library/Keyboard", "mobile/Library/Preferences",
+    "mobile/Library/Safari", "mobile/Library/WebClips",
+    "mobile/Library/WebKit", "mobile/Media", "mobile/Media/DCIM",
+    "mobile/Media/PhotoData", "mobile/Media/Photos")]
+
+CATALOG_NODES = 256
+
+
+def folder(cnid, date, valence, mode, owner):
+    rec = bytearray(hfs.catalog_folder_record(cnid, date, valence))
+    struct.pack_into(">IIBBH", rec, 32, owner, owner, 0, 0, 0o40000 | mode)
+    return bytes(rec)
+
+
+def data_volume(size_mb):
+    """An HFS+ volume that holds the directories in DATA_DIRS."""
+    bs = hfs.BLOCK_SIZE
+    total = size_mb * (1 << 20) // bs
+    assert total <= bs * 8, "the bitmap is one block"
+    date = hfs.hfs_time(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    ids = {"": 2}
+    for n, (path, _, _) in enumerate(DATA_DIRS):
+        ids[path] = 16 + n
+    children = {}
+    for path, _, _ in DATA_DIRS:
+        parent = path.rpartition("/")[0]
+        children[parent] = children.get(parent, 0) + 1
+
+    recs = []
+    for path, mode, owner in [("", 0o755, 0)] + DATA_DIRS:
+        parent, _, name = path.rpartition("/")
+        pid, name = (ids[parent], name) if path else (1, "Data")
+        recs.append(((pid, name.lower()), hfs.catalog_key(pid, name),
+                     folder(ids[path], date, children.get(path, 0), mode, owner)))
+        recs.append(((ids[path], ""), hfs.catalog_key(ids[path], ""),
+                     hfs.catalog_thread_record(hfs.KHFSPLUS_FOLDER_THREAD_RECORD,
+                                               pid, name)))
+    recs.sort(key=lambda r: r[0])
+
+    leaves, used = [[]], 14
+    for _, key, data in recs:
+        if used + len(key) + len(data) + 2 * len(leaves[-1]) + 4 > bs * 3 // 4:
+            leaves.append([])
+            used = 14
+        leaves[-1].append((key, data))
+        used += len(key) + len(data)
+    count = len(leaves)                     # leaves are nodes 1 to count
+    nodes = []
+    for n, leaf in enumerate(leaves, 1):
+        node = bytearray(hfs.build_leaf_node(bs, [k + d for k, d in leaf]))
+        struct.pack_into(">II", node, 0, n + 1 if n < count else 0, n - 1)
+        nodes.append(node)
+    index = bytearray(hfs.build_leaf_node(
+        bs, [leaf[0][0] + struct.pack(">I", n) for n, leaf in enumerate(leaves, 1)]))
+    struct.pack_into(">bB", index, 8, 0, 2)
+    nodes.append(index)
+    header = hfs.build_header_node(
+        bs, 2, count + 1, len(recs), 1, count, hfs.KHFSPLUS_CATALOG_KEY_MAX,
+        CATALOG_NODES, CATALOG_NODES - count - 2, 0, hfs.KHFSCASE_FOLDING,
+        hfs.KBF_BIG_KEYS_MASK | hfs.KBF_VARIABLE_INDEX_KEYS_MASK)
+    catalog = header + b"".join(nodes)
+
+    # Blocks: 0 header, 1-2 extents, 3 bitmap, 4... catalog, last: header copy.
+    first_free = 4 + CATALOG_NODES
+    bitmap = bytearray(bs)
+    for block in list(range(first_free)) + [total - 1]:
+        bitmap[block // 8] |= 0x80 >> (block % 8)
+    vh = bytearray(hfs.build_volume_header(total, total - first_free - 1, date))
+    struct.pack_into(">II", vh, 32, 0, len(DATA_DIRS))
+    struct.pack_into(">I", vh, 52, first_free)
+    struct.pack_into(">I", vh, 64, 16 + len(DATA_DIRS))
+    hfs.write_fork(vh, 112, bs, bs, 1, [(3, 1)])
+    hfs.write_fork(vh, 192, 2 * bs, bs, 2, [(1, 2)])
+    hfs.write_fork(vh, 272, CATALOG_NODES * bs, 16 * bs, CATALOG_NODES,
+                   [(4, CATALOG_NODES)])
+    image = bytearray(total * bs)
+    image[bs:3 * bs] = hfs.build_extents_btree()
+    image[3 * bs:4 * bs] = bitmap
+    image[4 * bs:4 * bs + len(catalog)] = catalog
+    image[1024:1536] = image[-1024:-512] = vh
+    return image
+
+
+def entry(kind, start, count):
+    return struct.pack("<B3sB3sII", 0, b"\xfe\xff\xff", kind, b"\xfe\xff\xff",
+                       start, count)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--system", required=True, help="decrypted HFSX image")
+    ap.add_argument("--data-mb", type=int, default=64,
+                    help="size of the data partition (default: 64, at most 128)")
+    ap.add_argument("--output", "-o", required=True)
+    args = ap.parse_args()
+
+    data = data_volume(args.data_mb)
+    parts, start = [], START
+    for bytes_ in (os.path.getsize(args.system), len(data)):
+        count = (bytes_ + SECTOR - 1) // SECTOR
+        parts.append((start, count))
+        start += (count + START - 1) // START * START
+
+    size = 1 << 20
+    while size < start * SECTOR:        # QEMU wants a power of two
+        size *= 2
+    mbr = bytearray(SECTOR)
+    for i, (first, count) in enumerate(parts):
+        mbr[446 + 16 * i:462 + 16 * i] = entry(0xAF, first, count)
+    mbr[510:512] = b"\x55\xaa"
+    with open(args.output, "wb") as out:
+        out.truncate(size)
+        out.write(mbr)
+        out.seek(parts[0][0] * SECTOR)
+        with open(args.system, "rb") as src:
+            shutil.copyfileobj(src, out, 1 << 20)
+        out.seek(parts[1][0] * SECTOR)
+        out.write(data)
+    print(f"Wrote {args.output}: {size >> 20} MiB")
+
+
+if __name__ == "__main__":
+    main()

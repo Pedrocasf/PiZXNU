@@ -33,13 +33,13 @@ phase 5 adds userland.
 
 `make test-sd` attaches the same HFS+ image as a raw SD card (without an
 initrd) and checks that the BCM2835 SDHCI driver recognises it, creates
-`/dev/sd0`, mounts it as the root filesystem, and reaches the same launchd
+`/dev/disk0`, mounts it as the root filesystem, and reaches the same launchd
 exec attempt.
 
 `make test-sd-mbr` wraps the HFS+ image in an MBR disk with a FAT partition
 and an HFS+ partition, boots with no `rd=`, and checks that the driver finds
-`sd0s2` through `Content = Apple_HFS` and mounts it. The driver parses
-primary MBR partitions (`sd0s1`–`sd0s4`); GPT and extended/logical
+`disk0s2` through `Content = Apple_HFS` and mounts it. The driver parses
+primary MBR partitions (`disk0s1`–`disk0s4`); GPT and extended/logical
 partitions are not supported yet.
 
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The

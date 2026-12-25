@@ -2,7 +2,7 @@
 # Boot the full XNU kernel with an MBR disk whose second primary partition is
 # the HFS+ test volume, and check that the SDHCI driver finds the MBR
 # partitions, selects the HFS+ partition through Content=Apple_HFS, and
-# mounts it as sd0s2.
+# mounts it as disk0s2.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 log="$root/build/serial-sd-mbr.log"
@@ -17,12 +17,12 @@ timeout "${QEMU_TIMEOUT:-25}" "$root/tools/prefix/bin/qemu-system-arm" \
     -display none -monitor none \
     2>/dev/null || true
 fail=0
-for want in "BCM2835SDHCI: sd0 " "MBR, 2 partitions" \
-            "BCM2835SDHCI: sd0s2 type 0xaf, " "(HFS)" \
-            "BCM2835SDHCI: created /dev/sd0" \
-            "BCM2835SDHCI: created /dev/sd0s2" \
+for want in "BCM2835SDHCI: disk0 " "MBR, 2 partitions" \
+            "BCM2835SDHCI: disk0s2 type 0xaf, " "(HFS)" \
+            "BCM2835SDHCI: created /dev/disk0" \
+            "BCM2835SDHCI: created /dev/disk0s2" \
             "Got boot device = IOService:" "IOMedia/IOMedia" \
-            "BSD root: sd0s2, major" \
+            "BSD root: disk0s2, major" \
             "Process 1 exec of /sbin/launchd failed, errno 2"; do
     if grep -aqF "$want" "$log"; then echo "ok    [sd-mbr] $want"
     else echo "FAIL  [sd-mbr] $want"; fail=1; fi

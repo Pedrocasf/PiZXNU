@@ -61,12 +61,24 @@ extern void	thread_set_cthreadself(thread_t, uint64_t, int);
 
 #define MACH_TRAP_MAX_ARGS	8
 
+int	arm_systrace;		/* boot argument; see bsd/dev/arm/systemcalls.c */
+extern int	proc_selfpid(void);
+
 /* Raises a Mach exception for the current user thread; does not return. */
 void
 arm_user_exception(int exc, mach_exception_code_t code,
     mach_exception_subcode_t subcode)
 {
 	mach_exception_data_type_t codes[EXCEPTION_CODE_MAX];
+
+	if (arm_systrace) {
+		arm_saved_state_t *state = get_user_regs(current_thread());
+
+		kprintf("SC! %d.%x exception %d code %llx %llx pc %x lr %x sp %x r0 %x r1 %x\n",
+		    proc_selfpid(), (unsigned int)current_thread() & 0xffffff,
+		    exc, code, subcode, state->pc, state->lr, state->sp,
+		    state->r[0], state->r[1]);
+	}
 
 	codes[0] = code;
 	codes[1] = subcode;
@@ -109,12 +121,22 @@ mach_call_munger(arm_saved_state_t *state)
 	if (trap->mach_trap_arg_munge32 != NULL)
 		(*trap->mach_trap_arg_munge32)(NULL, args);
 
+	if (arm_systrace > 1)
+		kprintf("MT> %d.%x %d %x %x %x %x %x %x\n", proc_selfpid(),
+		    (unsigned int)current_thread() & 0xffffff, number,
+		    state->r[0], state->r[1], state->r[2], state->r[3],
+		    state->r[4], state->r[5]);
+
 	mach_kauth_cred_uthread_update();
 	KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_EXCP_SC, number) | DBG_FUNC_START,
 	    (int)args[0], (int)args[1], (int)args[2], (int)args[3], 0);
 	ret = (*call)(args);
 	KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_EXCP_SC, number) | DBG_FUNC_END,
 	    ret, 0, 0, 0, 0);
+
+	if (arm_systrace > 1)
+		kprintf("MT< %d.%x %d %x\n", proc_selfpid(),
+		    (unsigned int)current_thread() & 0xffffff, number, ret);
 
 	state->r[0] = (uint32_t)ret;
 	throttle_lowpri_io(TRUE);

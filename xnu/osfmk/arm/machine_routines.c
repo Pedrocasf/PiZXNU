@@ -416,6 +416,9 @@ machine_conf(void)
 void
 machine_startup(void)
 {
+	extern int arm_systrace;
+
+	(void)PE_parse_boot_argn("systrace", &arm_systrace, sizeof(arm_systrace));
 	machine_conf();
 	kernel_bootstrap();
 	/*NOTREACHED*/
