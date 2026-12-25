@@ -120,7 +120,9 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	       mem_base + mem_size, mem_size >> 20, rev, usb_powered ? "powered" : "unavailable");
 	if (mem_base != 0 || mem_size < STAGING_BASE + STAGING_MAX)
 		panic("unexpected memory layout");
+#ifndef PIBOOT_USB_DIAG		/* else usb_diag_window() brings it up */
 	console_usb_start();
+#endif
 
 	struct atag_info ai;
 	atags_parse(atags, &ai);
@@ -159,12 +161,18 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 	uint32_t phys_limit = mem_end;
 	const char *source = "embedded";
 	struct loaded_image li;
+#ifdef PIBOOT_USB_DIAG
+	usb_diag_window(STAGING_BASE, STAGING_MAX, &li);
+	int received = 1;
+#else
+	int received = 0;
+#endif
 	int initrd_overlaps_staging = ai.initrd_size &&
 	    ai.initrd_start < STAGING_BASE + STAGING_MAX &&
 	    ai.initrd_start + ai.initrd_size > STAGING_BASE;
-	if (initrd_overlaps_staging) {
+	if (!received && initrd_overlaps_staging) {
 		printf("Initrd overlaps the load window; not opening it\n");
-	} else if (loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u,
+	} else if (received || loader_window(cmdline_uint(cmd, "piload", LOAD_WINDOW_S) * 1000000u,
 				 STAGING_BASE, STAGING_MAX, &li) == 0) {
 		if (li.type == 1) {
 			printf("Starting the received PiBoot\n\n");

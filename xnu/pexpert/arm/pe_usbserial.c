@@ -21,6 +21,7 @@
 #include <pexpert/arm/usbserial.h>
 
 /* ---- DWC2 registers (offsets from the controller base) ---- */
+#define GOTGCTL		0x000
 #define GAHBCFG		0x008
 #define GUSBCFG		0x00C
 #define GRSTCTL		0x010
@@ -49,6 +50,8 @@
 #define PCGCCTL		0xE00
 #define DFIFO(n)	(0x1000 * ((n) + 1))
 
+#define GOTGCTL_BVALOEN		(1u << 6)
+#define GOTGCTL_BVALOVAL	(1u << 7)
 #define GUSBCFG_PHYIF16		(1u << 3)
 #define GUSBCFG_TRDT_MASK	(0xFu << 10)
 #define GUSBCFG_TRDT(x)		((uint32_t)(x) << 10)
@@ -168,7 +171,10 @@ static struct {
 	 * host -> Pi direction lossless (the kernel loader relies on it).
 	 */
 	int ep1_out_paused;
+	uint32_t bus_resets, setups;	/* for usbser_get_debug() */
 } us;
+
+int usbser_force_session;
 
 /* BCM2835 peripheral reads can be reordered across peripherals: fence them. */
 static inline void
@@ -452,6 +458,7 @@ bus_reset(void)
 	wr(DIEPINT(0), 0xFF);
 	wr(DOEPINT(0), 0xFF);
 	us.ctrl_out_pending = 0;
+	us.bus_resets++;
 	us.state = USBSER_ATTACHED;
 	ep0_arm_out();
 }
@@ -476,6 +483,7 @@ rx_packet(void)
 		fifo_read(us.setup, bcnt, sizeof(us.setup));
 		break;
 	case PKTSTS_SETUP_DONE:
+		us.setups++;
 		wr(DOEPINT(0), 0xFF);
 		ep0_arm_out();
 		handle_setup();
@@ -544,6 +552,7 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	us.clo = (volatile uint32_t *)timer_clo;
 	us.state = USBSER_OFF;
 	us.rx_head = us.rx_tail = 0;
+	us.bus_resets = us.setups = 0;
 	us.ep1_out_paused = 0;
 	/* 115200 8N1, reported to hosts that ask; the USB link ignores it. */
 	us.line_coding[0] = 0x00; us.line_coding[1] = 0xC2; us.line_coding[2] = 0x01;
@@ -575,6 +584,9 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	delay_us(25000);			/* mode change takes up to 25 ms */
 	if (rd(GINTSTS) & GINTSTS_CURMOD_HOST)
 		return USBSER_ERR_HOST_MODE;
+
+	if (usbser_force_session)
+		wr(GOTGCTL, rd(GOTGCTL) | GOTGCTL_BVALOEN | GOTGCTL_BVALOVAL);
 
 	us.dedicated_fifos = (rd(GHWCFG4) & GHWCFG4_DEDFIFO) != 0;
 	wr(GAHBCFG, GAHBCFG_NPTXFEMPLVL);
@@ -694,6 +706,21 @@ usbser_strerror(int err)
 	case USBSER_ERR_HOST_MODE: return "core stayed in host mode";
 	default: return "unknown error";
 	}
+}
+
+void
+usbser_get_debug(struct usbser_debug *d)
+{
+	dmb();
+	d->bus_resets = us.bus_resets;
+	d->setups = us.setups;
+	d->gotgctl = rd(GOTGCTL);
+	d->gusbcfg = rd(GUSBCFG);
+	d->gintsts = rd(GINTSTS);
+	d->dcfg = rd(DCFG);
+	d->dctl = rd(DCTL);
+	d->dsts = rd(DSTS);
+	dmb();
 }
 
 uint32_t

@@ -60,6 +60,7 @@ void led_blink_forever(uint32_t on_us, uint32_t off_us) __attribute__((noreturn)
 int mbox_get_arm_memory(uint32_t *base, uint32_t *size);
 int mbox_get_board_revision(uint32_t *rev);
 int mbox_power_on(uint32_t device);
+int mbox_power_off(uint32_t device);
 #define MBOX_POWER_USB	3
 
 /* lib.c: everything printf() writes is also kept here, for the kernel and USB. */
@@ -81,6 +82,12 @@ struct loaded_image {
 };
 int loader_window(uint32_t wait_us, uint32_t staging, uint32_t staging_size,
 		  struct loaded_image *out);
+
+/* Called from the open load window instead of flickering the LED, if set. */
+extern void (*loader_tick)(void);
+
+/* usbdiag.c: a load window that never closes, reporting USB progress on the LED */
+void usb_diag_window(uint32_t staging, uint32_t staging_size, struct loaded_image *out);
 
 /* macho.c */
 struct loaded_kernel {

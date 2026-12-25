@@ -193,6 +193,26 @@ Any panic of the full kernel now ends the same way: the panic text is
 repeated over USB, and `tools/piload` can reset the board. Without a USB
 cable the image also works copied to the card as `kernel.img`.
 
+### If USB does not connect: the diagnostic loader
+
+`make usbdiag-image` builds `build/kernel.usbdiag.img`; copy it to the card as
+`kernel.img`. Its load window never closes, and it retries the USB console
+every 10 s with a different set-up. The ACT LED repeats how far the best
+attempt got, as a number of blinks and a pause:
+
+| Blinks | Meaning |
+| --- | --- |
+| 1 | the firmware refused to power the USB block |
+| 2 | the controller did not start |
+| 3 | connected, but no USB voltage sensed |
+| 4 | voltage sensed, but the host never reset the bus |
+| 5 | bus reset seen, but no request |
+| 6 | requests seen, but not configured |
+| solid on | connected: `tools/piload` can send an image |
+
+The UART and USB logs name the set-up and dump the controller's registers.
+QEMU has no USB device mode, so there it always stops at 2.
+
 ## 2c. Serial adapter on the GPIO header (alternative)
 
 Using the 40-pin header, with pin 1 the corner pin next to the SD card slot:

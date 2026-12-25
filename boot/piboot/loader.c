@@ -19,6 +19,8 @@
 
 enum chan { CHAN_NONE = -1, CHAN_USB = 0, CHAN_UART = 1 };
 
+void (*loader_tick)(void);
+
 static uint32_t crc_table[256];
 
 static void crc32_init(void)
@@ -133,7 +135,10 @@ int loader_window(uint32_t wait_us, uint32_t staging, uint32_t staging_size,
 		}
 
 		/* LED: quick flicker while the window is open. */
-		led_set((elapsed >> 16) & 1);
+		if (loader_tick)
+			loader_tick();
+		else
+			led_set((elapsed >> 16) & 1);
 
 		if (elapsed >= next_ready) {
 			next_ready = elapsed + 500000;

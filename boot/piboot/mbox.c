@@ -71,3 +71,13 @@ int mbox_power_on(uint32_t device)
 	/* bit 0: now on; bit 1: no such device */
 	return (out[1] & 3) == 1 ? 0 : -1;
 }
+
+/* Powers a VideoCore power domain off, waiting until it is stable. */
+int mbox_power_off(uint32_t device)
+{
+	uint32_t in[2] = { device, 2 };		/* bit 0 clear: off, bit 1: wait */
+	uint32_t out[2];
+	if (mbox_tag(TAG_SET_POWER, 2, in, out) != 0)
+		return -1;
+	return (out[1] & 3) == 0 ? 0 : -1;
+}
