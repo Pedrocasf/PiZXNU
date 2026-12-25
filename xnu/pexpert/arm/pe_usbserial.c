@@ -33,6 +33,8 @@
 #define GNPTXSTS	0x02C
 #define GSNPSID		0x040
 #define GHWCFG4		0x050
+#define GMDIOCSR	0x080	/* BCM2835: MDIO port to the USB PHY */
+#define GMDIOGEN	0x084
 #define DIEPTXF(n)	(0x100 + 4 * (n))	/* n >= 1 */
 #define DCFG		0x800
 #define DCTL		0x804
@@ -225,6 +227,25 @@ wait_reg(uint32_t off, uint32_t mask, uint32_t want, uint32_t timeout)
 		if (now_us() - start > timeout)
 			return -1;
 	}
+}
+
+/*
+ * Writes a register of the BCM2835's USB PHY over MDIO. Broadcom does not
+ * document the PHY; the access method is that of librerpi's open firmware
+ * (rpi-open-firmware, BCM2708UsbPhy.cc).
+ */
+#define GMDIOCSR_BUSY		(1u << 31)
+#define GMDIOGEN_WRITE(r, v)	(0x50020000u | ((uint32_t)(r) << 18) | (v))
+
+static void
+phy_write(uint32_t reg, uint32_t value)
+{
+	wr(GMDIOGEN, 0xFFFFFFFFu);		/* preamble */
+	wait_reg(GMDIOCSR, GMDIOCSR_BUSY, 0, 10000);
+	wr(GMDIOGEN, GMDIOGEN_WRITE(reg, value));
+	wait_reg(GMDIOCSR, GMDIOCSR_BUSY, 0, 10000);
+	wr(GMDIOGEN, 0);
+	wait_reg(GMDIOCSR, GMDIOCSR_BUSY, 0, 10000);
 }
 
 static void
@@ -577,6 +598,17 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	if (wait_reg(GRSTCTL, GRSTCTL_AHBIDLE, GRSTCTL_AHBIDLE, 100000) != 0)
 		return USBSER_ERR_RESET;
 	delay_us(1000);
+
+	/*
+	 * The firmware can leave the PHY set up for host mode (register 0x18 =
+	 * 0x10). The D+ pull-up then never appears, so the host does not see us
+	 * although the core looks healthy. 0x342 is the open firmware's device
+	 * mode value. It also sets register 0x15 to 0x1111 for device mode, but
+	 * on a Pi Zero v1.3 that keeps the line low, so use the host value. Set
+	 * both: a core reset or a chained PiBoot does not reset the PHY.
+	 */
+	phy_write(0x15, 0x110);
+	phy_write(0x18, 0x342);
 
 	/* Device mode regardless of the ID pin; turnaround time for the PHY width. */
 	uint32_t cfg = rd(GUSBCFG) & ~(GUSBCFG_FORCEHOST | GUSBCFG_TRDT_MASK);

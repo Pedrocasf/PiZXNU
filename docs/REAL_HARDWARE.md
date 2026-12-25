@@ -18,8 +18,16 @@ partition, but the firmware passed no ATAGS (`PiBoot ... atags 0x00000000`)
 with the `initramfs` config line, so PiBoot never received the ramdisk and
 the kernel waited for an HFS+ root. The USB console driver initialized
 (`USB serial console: waiting for host`), but the host did not enumerate the
-device. The SD-card PiBoot image now embeds the HFS+ ramdisk, so PiBoot
+device (fixed on 2026-12-25, see below). The SD-card PiBoot image now embeds the HFS+ ramdisk, so PiBoot
 does not depend on the firmware passing ATAGS for it.
+
+**USB fix and thread test (2026-12-25):** on a Pi Zero v1.3 (revision 900093)
+the firmware left the USB PHY set up for host mode, so the D+ pull-up never
+appeared and the host saw nothing. `pe_usbserial.c` now writes PHY registers
+0x15 and 0x18 over MDIO before connecting. With that, PiBoot received the
+full kernel over USB and `threadtest=2` reported
+`thread self-test: ok (21 checks)` on the board. Why USB worked without this
+on 2026-12-18 and 19 is not known.
 
 ## Full kernel and HFS+ ramdisk
 
@@ -197,16 +205,16 @@ cable the image also works copied to the card as `kernel.img`.
 
 `make usbdiag-image` builds `build/kernel.usbdiag.img`; copy it to the card as
 `kernel.img`. Its load window never closes, and it retries the USB console
-every 10 s with a different set-up. The ACT LED repeats how far the best
+every few seconds with a different set-up. The ACT LED repeats how far the best
 attempt got, as a number of blinks and a pause:
 
 | Blinks | Meaning |
 | --- | --- |
 | 1 | the firmware refused to power the USB block |
 | 2 | the controller did not start |
-| 3 | connected, but no USB voltage sensed |
-| 4 | voltage sensed, but the host never reset the bus |
-| 5 | bus reset seen, but no request |
+| 3 | connected, but no USB voltage reported |
+| 4 | voltage reported, but no bus reset |
+| 5 | bus reset seen, but no request; also a data line that stays low |
 | 6 | requests seen, but not configured |
 | solid on | connected: `tools/piload` can send an image |
 
