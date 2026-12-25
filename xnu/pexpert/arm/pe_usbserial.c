@@ -55,6 +55,7 @@
 #define GUSBCFG_PHYIF16		(1u << 3)
 #define GUSBCFG_TRDT_MASK	(0xFu << 10)
 #define GUSBCFG_TRDT(x)		((uint32_t)(x) << 10)
+#define GUSBCFG_TERMSELDLPULSE	(1u << 22)
 #define GUSBCFG_FORCEHOST	(1u << 29)
 #define GUSBCFG_FORCEDEV	(1u << 30)
 #define GAHBCFG_NPTXFEMPLVL	(1u << 7)
@@ -171,10 +172,10 @@ static struct {
 	 * host -> Pi direction lossless (the kernel loader relies on it).
 	 */
 	int ep1_out_paused;
-	uint32_t bus_resets, setups;	/* for usbser_get_debug() */
+	uint32_t bus_resets, setups, suspends;	/* for usbser_get_debug() */
 } us;
 
-int usbser_force_session;
+uint32_t usbser_quirks;
 
 /* BCM2835 peripheral reads can be reordered across peripherals: fence them. */
 static inline void
@@ -552,7 +553,7 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	us.clo = (volatile uint32_t *)timer_clo;
 	us.state = USBSER_OFF;
 	us.rx_head = us.rx_tail = 0;
-	us.bus_resets = us.setups = 0;
+	us.bus_resets = us.setups = us.suspends = 0;
 	us.ep1_out_paused = 0;
 	/* 115200 8N1, reported to hosts that ask; the USB link ignores it. */
 	us.line_coding[0] = 0x00; us.line_coding[1] = 0xC2; us.line_coding[2] = 0x01;
@@ -580,12 +581,14 @@ usbser_init(uintptr_t usb_base, uintptr_t timer_clo)
 	/* Device mode regardless of the ID pin; turnaround time for the PHY width. */
 	uint32_t cfg = rd(GUSBCFG) & ~(GUSBCFG_FORCEHOST | GUSBCFG_TRDT_MASK);
 	cfg |= GUSBCFG_FORCEDEV | GUSBCFG_TRDT((cfg & GUSBCFG_PHYIF16) ? 5 : 9);
+	if (usbser_quirks & USBSER_Q_NO_TERMSEL)
+		cfg &= ~GUSBCFG_TERMSELDLPULSE;
 	wr(GUSBCFG, cfg);
 	delay_us(25000);			/* mode change takes up to 25 ms */
 	if (rd(GINTSTS) & GINTSTS_CURMOD_HOST)
 		return USBSER_ERR_HOST_MODE;
 
-	if (usbser_force_session)
+	if (usbser_quirks & USBSER_Q_FORCE_SESSION)
 		wr(GOTGCTL, rd(GOTGCTL) | GOTGCTL_BVALOEN | GOTGCTL_BVALOVAL);
 
 	us.dedicated_fifos = (rd(GHWCFG4) & GHWCFG4_DEDFIFO) != 0;
@@ -628,8 +631,10 @@ usbser_poll(void)
 			enum_done();
 			continue;
 		}
-		if (gint & GINTSTS_USBSUSP)
+		if (gint & GINTSTS_USBSUSP) {
+			us.suspends++;
 			wr(GINTSTS, GINTSTS_USBSUSP);	/* suspend: keep state, host will resume */
+		}
 		if (gint & GINTSTS_RXFLVL) {
 			rx_packet();
 			continue;
@@ -714,6 +719,7 @@ usbser_get_debug(struct usbser_debug *d)
 	dmb();
 	d->bus_resets = us.bus_resets;
 	d->setups = us.setups;
+	d->suspends = us.suspends;
 	d->gotgctl = rd(GOTGCTL);
 	d->gusbcfg = rd(GUSBCFG);
 	d->gintsts = rd(GINTSTS);

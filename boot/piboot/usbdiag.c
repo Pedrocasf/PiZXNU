@@ -15,17 +15,28 @@
 #include "piboot.h"
 #include <pexpert/arm/usbserial.h>
 
-#define TRY_US		10000000u
+#define TRY_US		7000000u
 #define BLINK_US	300000u
 #define PAUSE_US	1800000u
 
-#define V_VBUS		1u	/* tell the core that the session is valid */
-#define V_POWER		2u	/* power-cycle the USB block first */
-#define NVARIANTS	4u
+/* What each set-up does before usbser_init(); hardware changes persist. */
+#define V_PM_ON		1u	/* set PM_USB.CTRLEN */
+#define V_PM_CYCLE	2u	/* clear it, then set it */
+#define V_MBOX_CYCLE	4u	/* power-cycle through the firmware */
 
-static const char *const variant_name[NVARIANTS] = {
-	"normal", "forced session", "power cycle", "power cycle + forced session"
+static const struct {
+	const char *name;
+	uint32_t steps, quirks;
+} variants[] = {
+	{ "normal", 0, 0 },
+	{ "PM_USB on", V_PM_ON, 0 },
+	{ "PM_USB off and on", V_PM_CYCLE, 0 },
+	{ "no TermSelDLPulse", 0, USBSER_Q_NO_TERMSEL },
+	{ "forced session", 0, USBSER_Q_FORCE_SESSION },
+	{ "firmware power cycle", V_MBOX_CYCLE, 0 },
+	{ "firmware power cycle, PM_USB on", V_MBOX_CYCLE | V_PM_ON, 0 },
 };
+#define NVARIANTS	(sizeof(variants) / sizeof(variants[0]))
 
 static uint32_t variant, try_start, blink_start;
 static unsigned best, blinks;
@@ -41,19 +52,52 @@ static void reached(unsigned stage)
 		best = stage;
 }
 
+static uint32_t pm_usb(void)
+{
+	return mmio_read(BCM2835_PM_BASE + PM_USB);
+}
+
+static void pm_usb_set(uint32_t v)
+{
+	mmio_write(BCM2835_PM_BASE + PM_USB, PM_PASSWORD | v);
+}
+
+/* The controller as we found it: nothing here changes it. */
+static void dump_core(const char *when)
+{
+	static const uint16_t regs[] = {
+		0x000, 0x008, 0x00C, 0x010, 0x014, 0x040, 0x044, 0x048, 0x04C, 0x050,
+		0x080, 0x084, 0x088, 0x440, 0x800, 0x804, 0x808, 0xE00
+	};
+	printf("[usbdiag] registers %s: PM_USB %x\n", when, pm_usb());
+	for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++)
+		printf("  %x=%x\n", regs[i], mmio_read(BCM2835_USB_BASE + regs[i]));
+}
+
 static void try_variant(void)
 {
-	printf("[usbdiag] trying: %s\n", variant_name[variant]);
-	if (variant & V_POWER) {
+	uint32_t steps = variants[variant].steps;
+
+	printf("[usbdiag] trying: %s\n", variants[variant].name);
+	if (steps & V_MBOX_CYCLE) {
 		int off = mbox_power_off(MBOX_POWER_USB);
+		uint32_t pm = pm_usb();
 		delay_us(100000);
 		usb_powered = mbox_power_on(MBOX_POWER_USB) == 0;
-		printf("[usbdiag] power off %s, on %s\n", off == 0 ? "ok" : "refused",
-		       usb_powered ? "ok" : "refused");
+		printf("[usbdiag] power off %s (PM_USB %x), on %s (PM_USB %x)\n",
+		       off == 0 ? "ok" : "refused", pm, usb_powered ? "ok" : "refused", pm_usb());
+	}
+	if (steps & V_PM_CYCLE) {
+		pm_usb_set(0);
+		delay_us(100000);
+	}
+	if (steps & (V_PM_ON | V_PM_CYCLE)) {
+		pm_usb_set(PM_USB_CTRLEN);
+		delay_us(100000);
 	}
 	usb_up = 0;
 	reached(usb_powered ? 2 : 1);
-	usbser_force_session = (variant & V_VBUS) != 0;
+	usbser_quirks = variants[variant].quirks;
 	/* Try even if the firmware refused: the block may be on already. */
 	int err = usbser_init(BCM2835_USB_BASE, BCM2835_SYSTIMER_BASE + SYSTIMER_CLO);
 	if (err != 0) {
@@ -70,8 +114,8 @@ static void report(void)
 	struct usbser_debug d;
 
 	usbser_get_debug(&d);
-	printf("[usbdiag] best stage %u; state %u resets %u setups %u\n", best,
-	       (unsigned)usbser_state(), d.bus_resets, d.setups);
+	printf("[usbdiag] best stage %u; state %u resets %u setups %u suspends %u PM_USB %x\n",
+	       best, (unsigned)usbser_state(), d.bus_resets, d.setups, d.suspends, pm_usb());
 	printf("[usbdiag] GOTGCTL %x GUSBCFG %x GINTSTS %x\n", d.gotgctl, d.gusbcfg, d.gintsts);
 	printf("[usbdiag] DCFG %x DCTL %x DSTS %x\n", d.dcfg, d.dctl, d.dsts);
 }
@@ -86,14 +130,14 @@ static void tick(void)
 		if (usbser_state() >= USBSER_CONFIGURED) {
 			if (best != 7) {
 				best = 7;
-				printf("[usbdiag] connected with: %s\n", variant_name[variant]);
+				printf("[usbdiag] connected with: %s\n", variants[variant].name);
 				report();
 			}
 			led_set(1);
 			return;
 		}
 		usbser_get_debug(&d);
-		if (d.gotgctl & USBSER_GOTGCTL_BSESVLD && !usbser_force_session)
+		if (d.gotgctl & USBSER_GOTGCTL_BSESVLD && !(usbser_quirks & USBSER_Q_FORCE_SESSION))
 			reached(4);
 		if (d.bus_resets)
 			reached(5);
@@ -128,7 +172,9 @@ static void tick(void)
 
 void usb_diag_window(uint32_t staging, uint32_t staging_size, struct loaded_image *out)
 {
+	dump_core("as the firmware left them");
 	try_variant();
+	dump_core("after set-up");
 	blink_start = now_us();
 	loader_tick = tick;
 	while (loader_window(0xFFFFFFFFu, staging, staging_size, out) != 0)

@@ -52,11 +52,13 @@ uint32_t usbser_pending(void);
 /* For PiBoot's USB diagnostics (boot/piboot/usbdiag.c). */
 #define USBSER_GOTGCTL_BSESVLD	(1u << 19)	/* the core senses VBUS */
 struct usbser_debug {
-	uint32_t bus_resets, setups;	/* since usbser_init() */
+	uint32_t bus_resets, setups, suspends;	/* since usbser_init() */
 	uint32_t gotgctl, gusbcfg, gintsts, dcfg, dctl, dsts;
 };
 void usbser_get_debug(struct usbser_debug *d);
-/* Set before usbser_init() to override the core's VBUS sensing. */
-extern int usbser_force_session;
+/* Set before usbser_init(). */
+#define USBSER_Q_FORCE_SESSION	1u	/* override the core's VBUS sensing */
+#define USBSER_Q_NO_TERMSEL	2u	/* clear GUSBCFG.TermSelDLPulse */
+extern uint32_t usbser_quirks;
 
 #endif /* _PEXPERT_ARM_USBSERIAL_H_ */
