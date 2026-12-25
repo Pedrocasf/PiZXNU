@@ -230,10 +230,10 @@ when phase 5 starts.
      arguments in r0-r5 as later ARM xnu does, stack hint 0x2FE00000 below
      iOS's shared cache at 0x30000000; both to check against iOS 4.2.1 in
      phase 5).
-   - System calls: Apple's `__arm__` path in `makesyscalls.sh` already
-     uses no argument munging (Darwin ARM aligns 64-bit values to 4 bytes,
-     so the argument structs match the user's words); it lacked a NULL for
-     `munge_wwwwwwll`.
+   - System calls: 1504's `makesyscalls.sh` has an `__arm__` path without
+     argument munging. That cannot work here: `user_addr_t` is 64 bits wide
+     in this kernel, so the argument structs do not match the user's words.
+     It is removed; ARM uses mungers (`bsd/dev/arm/munge.c`), as Intel does.
    - `mach/arm/vm_types.h`: `vm_map_*` and `mach_vm_*` are 64-bit inside
      the kernel, as on 1504's 32-bit i386 kernel, because 1504's shared code
      assumes so. **Phase 5:** the iOS SDK makes `mach_vm_address_t` 32-bit
@@ -334,7 +334,7 @@ when phase 5 starts.
      BCM2835 system-timer interrupt through rtclock_intr(). ASTs are taken
      on the way out (`arm_exception_check_ast`), which is the kernel
      preemption point. `thread_syscall_return` stores r0 and returns.
-     SWI and undefined instructions panic until phase 5's syscall and VFP
+     (Before phase 5) SWI and undefined instructions panicked until the syscall and VFP
      work.
    - `osfmk/arm/pcb.c`: machine_thread_create/destroy/state get/set for
      ARM_THREAD_STATE, ARM_VFP_STATE and ARM_EXCEPTION_STATE,
@@ -346,9 +346,25 @@ when phase 5 starts.
    - Object-name note: the vector file is `vectors.s`, not `exception.s`,
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
+   **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 46 checks of
+   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap and faults.
+   - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
+     (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
+     and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
+     past r0-r6 are read from sp + 28 for BSD calls; Mach traps use r8.
+   - Trap -3 is `mach_absolute_time()`. That, and the numbers of the
+     machine-dependent calls, are still to be checked against iOS 4.2.1.
+   - Faults in user programs raise Mach exceptions and become signals.
+   - `SCTLR.U` is now set. Without it a real ARM1176 silently rotates
+     unaligned loads, which QEMU does not show; HFS+ failed to mount.
+   - Not done: calling signal handlers (`sendsig`/`sigreturn`: the process
+     gets SIGILL instead), VFP state, the commpage, dyld, and the 32-bit MIG
+     types mentioned above.
+
    **Thread review and self-test (2026-12-25).** `make test-threads` boots
    the full kernel with `threadtest=1`, which runs `osfmk/arm/thread_test.c`
-   just before `bsd_init()`: 21 checks of blocking switches, continuations
+   just before `bsd_init()`: 22 checks of blocking switches, continuations
    and stack handoff, kernel preemption, and ARM and Thumb code running in
    user mode in two tasks. An ordinary boot has no launchd, so it never
    entered user mode. Fixed along the way:

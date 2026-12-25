@@ -29,10 +29,11 @@
 /*
  * PiZXNU: ARM machine-dependent signal code.
  *
- * machine_exception maps the architecture-independent exception codes to
- * SIGSEGV/SIGILL/SIGFPE. sendsig/sigreturn need the ARM signal context and
- * trampoline layout of iOS 4.2.1, which is phase 5; until then a signal
- * delivered to a user thread is fatal, which is visible instead of silent.
+ * machine_exception maps the exceptions ux_exception() does not, or not fully.
+ * Signals whose action is the default or "ignore" work. Calling a handler
+ * (sendsig/sigreturn) needs the ARM signal context and trampoline layout of
+ * iOS 4.2.1, which is not done yet: the process gets SIGILL instead, as when
+ * its signal stack is unusable.
  */
 
 #include <mach/mach_types.h>
@@ -40,7 +41,7 @@
 #include <kern/thread.h>
 #include <sys/param.h>
 #include <sys/systm.h>
-#include <sys/proc.h>
+#include <sys/proc_internal.h>
 #include <sys/user.h>
 #include <sys/sysproto.h>
 #include <sys/signal.h>
@@ -54,8 +55,8 @@ machine_exception(int exception, mach_exception_code_t code,
 {
 	(void)subcode;
 	switch (exception) {
-	case EXC_BAD_ACCESS:
-		*unix_signal = SIGSEGV;
+	case EXC_SYSCALL:		/* no such Mach trap */
+		*unix_signal = SIGSYS;
 		*unix_code = code;
 		return TRUE;
 	case EXC_BAD_INSTRUCTION:
@@ -75,11 +76,22 @@ void
 sendsig(struct proc *p, user_addr_t catcher, int sig, int returnmask,
     uint32_t code)
 {
-	(void)p;
+	struct uthread *ut = get_bsdthread_info(current_thread());
+
 	(void)catcher;
 	(void)returnmask;
 	(void)code;
-	panic("sendsig: signal %d not implemented on ARM yet", sig);
+	printf("pid %d: handler for signal %d not called: not implemented on ARM\n",
+	    p->p_pid, sig);
+
+	/* Called with the proc lock held; the same as Intel's "bad" case. */
+	SIGACTION(p, SIGILL) = SIG_DFL;
+	p->p_sigignore &= ~sigmask(SIGILL);
+	p->p_sigcatch &= ~sigmask(SIGILL);
+	ut->uu_sigmask &= ~sigmask(SIGILL);
+	proc_unlock(p);
+	psignal_locked(p, SIGILL);
+	proc_lock(p);
 }
 
 int

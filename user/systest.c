@@ -1,0 +1,495 @@
+/*
+ * PiZXNU: system call self-test. It is a static armv6 program with no
+ * libraries, installed as /sbin/launchd on a test ramdisk (make
+ * test-syscalls), so it is process 1. It uses the calling convention of
+ * iOS's libsyscall, reports on /dev/console and halts the machine.
+ */
+
+typedef unsigned int u32;
+typedef unsigned long long u64;
+
+struct result { u32 r0, r1, carry; };
+
+/*
+ * void trap(u32 number, const u32 args[10], struct result *res)
+ * As libsyscall does: r0-r3 from registers, r4-r6 and r8 saved on the stack,
+ * then r4-r6 (and r8, for Mach traps) loaded from the stack arguments. The
+ * three words below the saved registers are the caller's copies of r4-r6, so
+ * that word 7 is at sp + 28.
+ */
+void trap(u32 number, const u32 *args, struct result *res);
+void trap_thumb(u32 number, const u32 *args, struct result *res);
+/*
+ * Returns r0 and r1. The child runs on our stack, so nothing here may be on
+ * it: the parent comes back through lr, which the kernel restores.
+ */
+u64 raw_vfork(void) __attribute__((returns_twice));
+__asm__(
+	"	.text\n"
+	"	.syntax unified\n"
+	"	.code 32\n"
+	"	.align 2\n"
+	"	.globl _trap\n"
+	"_trap:\n"
+	"	push	{r2, r4-r8, r10, r11, lr}\n"
+	"	mov	r12, r0\n"
+	"	mov	lr, r1\n"
+	"	add	r1, lr, #16\n"
+	"	ldm	r1, {r4-r8, r10}\n"		/* args 4-9 */
+	"	push	{r4-r8, r10}\n"
+	"	sub	sp, sp, #16\n"			/* libsyscall's saved r4-r6, r8 */
+	"	mov	r8, r7\n"			/* arg 7 */
+	"	mov	r11, sp\n"
+	"	ldm	lr, {r0-r3}\n"
+	"	svc	#0x80\n"
+	"	mrs	r3, cpsr\n"
+	"	cmp	r11, sp\n"
+	"	movne	r0, #0xde00\n"
+	"	add	sp, r11, #40\n"
+	"	pop	{r2}\n"
+	"	str	r0, [r2]\n"
+	"	str	r1, [r2, #4]\n"
+	"	str	r3, [r2, #8]\n"
+	"	pop	{r4-r8, r10, r11, pc}\n"
+	"	.globl _trap_thumb\n"
+	"_trap_thumb:\n"
+	"	push	{r2, r4-r8, r10, r11, lr}\n"
+	"	mov	r12, r0\n"
+	"	ldm	r1, {r0-r3}\n"
+	"	adr	r4, 1f + 1\n"
+	"	bx	r4\n"
+	"	.code 16\n"
+	"1:	svc	#0x80\n"
+	"	nop\n"			/* bx pc has to be 4-byte aligned */
+	"	bx	pc\n"
+	"	nop\n"
+	"	.code 32\n"
+	"	pop	{r2}\n"
+	"	str	r0, [r2]\n"
+	"	str	r1, [r2, #4]\n"
+	"	pop	{r4-r8, r10, r11, pc}\n"
+	"	.align	2\n"
+	"	.globl _raw_vfork\n"
+	"_raw_vfork:\n"
+	"	mov	r12, #66\n"
+	"	svc	#0x80\n"
+	"	movcs	r0, #0\n"		/* no child: pid 0, parent */
+	"	movcs	r1, #0\n"
+	"	bx	lr\n"
+	"	.globl _start\n"
+	"_start:\n"
+	"	mov	r0, sp\n"
+	"	bic	sp, sp, #7\n"
+	"	bl	_main\n"
+	"	udf	#0\n"
+);
+
+#define SYS_exit	1
+#define SYS_fork	2
+#define SYS_read	3
+#define SYS_write	4
+#define SYS_open	5
+#define SYS_close	6
+#define SYS_wait4	7
+#define SYS_getpid	20
+#define SYS_kill	37
+#define SYS_getppid	39
+#define SYS_pipe	42
+#define SYS_reboot	55
+#define SYS_execve	59
+#define SYS_munmap	73
+#define SYS_pread	153
+#define SYS_mmap	197
+#define SYS_lseek	199
+#define SYS_psynch_cvwait 305
+#define SYS_semwait_signal 334
+
+#define ENOENT		2
+#define EBADF		9
+#define EFAULT		14
+#define ETIMEDOUT	60
+#define SIGILL		4
+#define SIGTRAP		5
+#define SIGKILL		9
+#define SIGBUS		10
+#define SIGSEGV		11
+#define SIGSYS		12
+
+#define SELF		"/sbin/launchd"
+
+static struct result	last;
+static int		console = -1, checks, failures;
+
+/* Up to ten argument words; the result is errno (carry set) or 0. */
+static int
+call(u32 number, u32 a, u32 b, u32 c, u32 d, u32 e, u32 f, u32 g, u32 h,
+    u32 i, u32 j)
+{
+	u32 args[10] = { a, b, c, d, e, f, g, h, i, j };
+
+	trap(number, args, &last);
+	last.carry = (last.carry >> 29) & 1;
+	return last.carry ? (int)last.r0 : 0;
+}
+#define call0(n)		call(n, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+#define call1(n, a)		call(n, (u32)(a), 0, 0, 0, 0, 0, 0, 0, 0, 0)
+#define call2(n, a, b)		call(n, (u32)(a), (u32)(b), 0, 0, 0, 0, 0, 0, 0, 0)
+#define call3(n, a, b, c)	call(n, (u32)(a), (u32)(b), (u32)(c), 0, 0, 0, 0, 0, 0, 0)
+
+static void
+put(const char *s)
+{
+	u32 n = 0;
+
+	while (s[n])
+		n++;
+	call3(SYS_write, console, s, n);
+}
+
+static void
+putnum(u32 v)
+{
+	char b[11];
+	int i = 10;
+
+	b[10] = 0;
+	do {
+		b[--i] = (char)('0' + v % 10);
+		v /= 10;
+	} while (v);
+	put(b + i);
+}
+
+static void
+check(int ok, const char *what)
+{
+	struct result r = last;
+
+	checks++;
+	if (ok)
+		return;
+	failures++;
+	put("syscall self-test: FAILED check ");
+	putnum((u32)checks);
+	put(": ");
+	put(what);
+	put(" (r0 ");
+	putnum(r.r0);
+	put(" r1 ");
+	putnum(r.r1);
+	put(r.carry ? " error)\n" : ")\n");
+}
+
+static u64
+now(void)
+{
+	call0((u32)-3);
+	return ((u64)last.r1 << 32) | last.r0;
+}
+
+/* Returns the wait status of a child that runs fn. */
+static u32
+run_child(void (*fn)(void))
+{
+	u32 status = 0xffffffff, pid;
+
+	if (call0(SYS_fork))
+		return 0xfffffffe;
+	if (last.r1) {
+		fn();
+		call1(SYS_exit, 99);
+	}
+	pid = last.r0;
+	if (call(SYS_wait4, pid, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0) || last.r0 != pid)
+		return 0xfffffffd;
+	return status;
+}
+
+static volatile u32 shared_word = 5;
+
+static void child_exit(void)
+{
+	/* A private copy of memory: the parent must still see 5. */
+	shared_word = 6;
+	call0(SYS_getppid);
+	call1(SYS_exit, last.r0 == 1 && shared_word == 6 ? 7 : 8);
+}
+static void child_null(void)	{ *(volatile u32 *)16 = 1; }
+static void child_unmapped(void) { *(volatile u32 *)0x10000000 = 1; }
+static void child_text(void)	{ *(volatile u32 *)(u32)&trap = 0; }
+static void child_udf(void)	{ __asm__ volatile("udf #0"); }
+static void child_bkpt(void)	{ __asm__ volatile("bkpt #0"); }
+static void child_badsys(void)	{ call0(1000); }
+static void child_badtrap(void)	{ call0((u32)-1); }
+static void child_kernel(void)	{ (void)*(volatile u32 *)0xC0001000; }
+static void child_loop(void)	{ call3(SYS_kill, (call0(SYS_getpid), last.r0), SIGKILL, 1); for (;;) ; }
+
+static void
+test_unaligned(void)
+{
+	static u32 words[3] = { 0x03020100, 0x07060504, 0x0b0a0908 };
+	u32 p = (u32)words, w, h;
+
+	__asm__ volatile("ldr %0, [%1]" : "=r"(w) : "r"(p + 2) : "memory");
+	__asm__ volatile("ldrh %0, [%1]" : "=r"(h) : "r"(p + 5) : "memory");
+	check(w == 0x05040302 && h == 0x0605, "unaligned loads");
+}
+
+static void
+test_bsd(void)
+{
+	static char buf[64];
+	u32 fd, word = 0, r, w, status, page;
+	u64 t0;
+	const u32 *map;
+	int e;
+
+	check(call0(SYS_getpid) == 0 && last.r0 == 1, "getpid is 1");
+	{
+		u32 args[4] = { 0 };
+
+		trap_thumb(SYS_getpid, args, &last);
+		check(last.r0 == 1, "svc from Thumb code");
+	}
+	check(call1(0, SYS_getpid) == 0 && last.r0 == 1, "indirect getpid");
+	check(call2(SYS_open, "/nonexistent", 0) == ENOENT, "open: ENOENT and carry");
+	check(call1(SYS_close, -1) == EBADF, "close(-1): EBADF");
+	check(call3(SYS_write, console, 0x10, 4) == EFAULT, "write from a bad address");
+	check(call3(SYS_write, console, 0xC0001000, 4) == EFAULT, "write from kernel memory");
+
+	check(call2(SYS_open, SELF, 0) == 0, "open this program");
+	fd = last.r0;
+	check(call3(SYS_read, fd, &word, 4) == 0 && last.r0 == 4 &&
+	    word == 0xfeedface, "read its Mach-O magic");
+	check(call3(SYS_read, fd, 0xC0001000, 4) == EFAULT, "read into kernel memory");
+	/* 64-bit arguments and results. */
+	check(call(SYS_lseek, fd, 4, 1, 0, 0, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 4 && last.r1 == 1, "lseek to 4 GB + 4");
+	check(call(0, SYS_lseek, fd, 8, 2, 0, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 8 && last.r1 == 2, "indirect lseek");
+	word = 0;
+	check(call(SYS_pread, fd, (u32)&word, 4, 0, 0, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 4 && word == 0xfeedface, "pread at 0");
+	check(call(SYS_pread, fd, (u32)&word, 4, 0, 1, 0, 0, 0, 0, 0) == 0 &&
+	    last.r0 == 0, "pread at 4 GB is end of file");
+	call(SYS_pread, fd, (u32)&page, 4, 4096, 0, 0, 0, 0, 0, 0);
+	e = call(SYS_mmap, 0, 4096, 1, 2, fd, 4096, 0, 0, 0, 0);
+	map = (const u32 *)last.r0;
+	check(e == 0 && *map == page, "mmap this program at 4096");
+	check(call2(SYS_munmap, map, 4096) == 0, "munmap");
+	call1(SYS_close, fd);
+	e = call(SYS_mmap, 0, 0x200000, 3, 0x1002, (u32)-1, 0, 0, 0, 0, 0);
+	map = (const u32 *)last.r0;
+	if (e == 0) {
+		u32 i;
+
+		for (i = 0; i < 0x200000 / 4; i += 1024)
+			((u32 *)map)[i] = i;
+		for (i = 0; i < 0x200000 / 4 && map[i] == i; i += 1024)
+			;
+		e = i != 0x200000 / 4;
+	}
+	check(e == 0, "2 MB of anonymous memory");
+
+	/* fork, wait and exit statuses. */
+	status = run_child(child_exit);
+	check(status == 7 << 8 && shared_word == 5, "fork, exit and wait4");
+	/* Page 0 is mapped with no access (__PAGEZERO). */
+	check((run_child(child_null) & 0x7f) == SIGBUS, "null pointer: SIGBUS");
+	check((run_child(child_unmapped) & 0x7f) == SIGSEGV, "unmapped address: SIGSEGV");
+	check((run_child(child_text) & 0x7f) == SIGBUS, "write to code: SIGBUS");
+	r = run_child(child_kernel) & 0x7f;
+	check(r == SIGSEGV || r == SIGBUS, "read of kernel memory is stopped");
+	check((run_child(child_udf) & 0x7f) == SIGILL, "undefined instruction: SIGILL");
+	check((run_child(child_bkpt) & 0x7f) == SIGTRAP, "bkpt: SIGTRAP");
+	check((run_child(child_badsys) & 0x7f) == SIGSYS, "unknown system call: SIGSYS");
+	check((run_child(child_badtrap) & 0x7f) == SIGSYS, "unknown Mach trap: SIGSYS");
+	check((run_child(child_loop) & 0x7f) == SIGKILL, "kill");
+
+	/* A blocking read, woken by the child's write. */
+	check(call0(SYS_pipe) == 0, "pipe");
+	r = last.r0;
+	w = last.r1;
+	call0(SYS_fork);
+	if (last.r1) {
+		u64 t = now() + 50000;
+
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+		call3(SYS_write, w, "ping", 4);
+		call1(SYS_exit, 0);
+	}
+	t0 = now();
+	e = call3(SYS_read, r, buf, sizeof(buf));
+	check(e == 0 && last.r0 == 4 && buf[0] == 'p' && buf[3] == 'g' &&
+	    now() - t0 > 20000, "blocking read from a child");
+	call(SYS_wait4, (u32)-1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+	/* exec, after fork and after vfork, with arguments. */
+	{
+		static const char *argv[] = { "launchd", "exec-child", 0 };
+		static const char *envp[] = { "A=1", 0 };
+
+		call0(SYS_fork);
+		if (last.r1) {
+			call3(SYS_execve, SELF, argv, envp);
+			call1(SYS_exit, 1);
+		}
+		status = 0;
+		call(SYS_wait4, last.r0, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+		check(status == 42 << 8, "execve with arguments");
+	}
+}
+
+static void
+test_vfork(void)
+{
+	static const char *argv[] = { "launchd", "exec-child", 0 };
+	static const char *envp[] = { "A=1", 0 };
+	static u32 status;
+	static u64 res;
+
+	res = raw_vfork();
+	if (res >> 32) {
+		call3(SYS_execve, SELF, argv, envp);
+		call1(SYS_exit, 1);
+	}
+	call(SYS_wait4, (u32)res, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+	check((u32)res != 0 && status == 42 << 8 && last.r0 == (u32)res,
+	    "vfork and execve");
+	/* A child that only exits. */
+	res = raw_vfork();
+	if (res >> 32)
+		call1(SYS_exit, 3);
+	call(SYS_wait4, (u32)res, (u32)&status, 0, 0, 0, 0, 0, 0, 0, 0);
+	check((u32)res != 0 && status == 3 << 8, "vfork and exit");
+}
+
+static void
+test_mach(void)
+{
+	static struct {
+		u32 bits, size, remote, local, reserved, id, body[4], trailer[16];
+	} msg, in;
+	u32 port, info[2] = { 0 }, tp;
+	static u32 cv[4];
+	u64 t0, t1;
+	int e;
+
+	call0((u32)-28);
+	check(last.r0 != 0, "task_self_trap");
+	call0((u32)-26);
+	port = last.r0;
+	check(port != 0, "mach_reply_port");
+	call1((u32)-89, info);
+	check(last.r0 == 0 && info[0] != 0 && info[1] != 0, "mach_timebase_info");
+
+	/* Seven argument words: send to ourselves and receive. */
+	msg.bits = 21;				/* MACH_MSG_TYPE_MAKE_SEND_ONCE */
+	msg.size = 40;
+	msg.remote = port;
+	msg.id = 1234;
+	msg.body[3] = 0xcafe;
+	call((u32)-31, (u32)&msg, 1 | 2, 40, sizeof(msg), port, 0, 0, 0, 0, 0);
+	check(last.r0 == 0 && msg.id == 1234 && msg.body[3] == 0xcafe &&
+	    msg.local == port, "mach_msg to ourselves");
+	/* The eighth word, in r8: receive into another buffer. */
+	msg.bits = 21;
+	msg.size = 40;
+	msg.remote = port;
+	msg.local = 0;
+	msg.id = 4321;
+	call((u32)-32, (u32)&msg, 1 | 2, 40, sizeof(in), port, 0, 0, (u32)&in, 0, 0);
+	check(last.r0 == 0 && in.id == 4321 && msg.id == 4321 && msg.local == 0,
+	    "mach_msg_overwrite, eight arguments");
+	/* MACH_RCV_TIMEOUT with a 30 ms limit. */
+	t0 = now();
+	call((u32)-31, (u32)&msg, 2 | 0x100, 0, sizeof(msg), port, 30, 0, 0, 0, 0);
+	t1 = now() - t0;
+	check(last.r0 != 0 && t1 >= 0 && t1 < 1000000, "mach_msg receive timeout");
+
+	t0 = now();
+	t1 = t0 + 100000;			/* the clock counts microseconds */
+	call2((u32)-90, (u32)t1, (u32)(t1 >> 32));
+	t1 = now() - t0;
+	check(t1 >= 100000 && t1 < 300000, "mach_wait_until, 100 ms");
+
+	/* Seven words, one argument in the middle 64 bits wide: 50 ms. */
+	t0 = now();
+	e = call(SYS_semwait_signal, 0, 0, 1, 1, 0, 0, 50000000, 0, 0, 0);
+	t1 = now() - t0;
+	check(e != 0 && t1 < 1000000, "__semwait_signal without a semaphore fails");
+
+	/* Ten words, so three come from the stack: a 1 s wait. */
+	t0 = now();
+	e = call(SYS_psynch_cvwait, (u32)cv, 0x100, 0, 0, 0, 0, 1, 0, 0, 0);
+	t1 = now() - t0;
+	check((e & 0xff) == ETIMEDOUT && t1 >= 900000 && t1 < 2000000,
+	    "psynch_cvwait, ten argument words");
+
+	/* The thread pointer survives a system call that switches threads. */
+	call(0x80000000, 0x12345678, 0, 0, 2, 0, 0, 0, 0, 0, 0);
+	(void)run_child(child_exit);
+	__asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tp));
+	check(tp == 0x12345678, "thread pointer");
+	call(0x80000000, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0);
+	check(last.r0 == 0x12345678, "thread pointer from the kernel");
+
+	/* Code written at run time, after sys_icache_invalidate. */
+	{
+		volatile u32 *code;
+		u32 i, bad = 0;
+
+		e = call(SYS_mmap, 0, 4096, 7, 0x1002, (u32)-1, 0, 0, 0, 0, 0);
+		code = (volatile u32 *)last.r0;
+		for (i = 0; e == 0 && i < 100; i++) {
+			code[0] = 0xe3a00000 | i;	/* mov r0, #i */
+			code[1] = 0xe12fff1e;		/* bx lr */
+			call(0x80000000, (u32)code, 8, 0, 0, 0, 0, 0, 0, 0, 0);
+			bad += ((u32 (*)(void))(u32)code)() != i;
+		}
+		check(e == 0 && bad == 0, "generated code");
+	}
+}
+
+static int
+same(const char *a, const char *b)
+{
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == *b;
+}
+
+void
+main(u32 *sp)
+{
+	u32 argc = sp[0];
+	const char **argv = (const char **)&sp[1], **envp = argv + argc + 1;
+
+	if (argc == 2) {
+		/* We are the child of an exec test. */
+		call1(SYS_exit, same(argv[0], "launchd") && same(argv[1], "exec-child") &&
+		    argv[2] == 0 && envp[0] && same(envp[0], "A=1") && !envp[1] ? 42 : 43);
+	}
+	call2(SYS_open, "/dev/console", 2);
+	console = (int)last.r0;
+	put("syscall self-test: start\n");
+	check(argc == 1 && same(argv[0], SELF), "arguments of process 1");
+	test_unaligned();
+	test_bsd();
+	test_vfork();
+	test_mach();
+	if (failures) {
+		put("syscall self-test: FAILED ");
+		putnum((u32)failures);
+		put(" of ");
+		putnum((u32)checks);
+		put(" checks\n");
+	} else {
+		put("syscall self-test: ok (");
+		putnum((u32)checks);
+		put(" checks)\n");
+	}
+	call2(SYS_reboot, 8, 0);		/* RB_HALT */
+	for (;;)
+		call2((u32)-90, 0xffffffff, 0xffff);
+}

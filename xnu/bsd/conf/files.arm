@@ -11,6 +11,7 @@ bsd/crypto/aes/gen/aestab.c	optional crypto
 bsd/dev/arm/conf.c		standard
 bsd/dev/arm/cons.c		standard
 bsd/dev/arm/km.c		standard
+bsd/dev/arm/munge.c		standard
 bsd/dev/arm/kern_machdep.c	standard
 bsd/dev/arm/stubs.c		standard
 bsd/dev/arm/systemcalls.c	standard

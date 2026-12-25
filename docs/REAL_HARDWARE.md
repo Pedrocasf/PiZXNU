@@ -29,6 +29,9 @@ full kernel over USB and `threadtest=2` reported
 `thread self-test: ok (21 checks)` on the board. Why USB worked without this
 on 2026-12-18 and 19 is not known.
 
+To run the system call test on the board: `make systest-image`, then
+`tools/piload --piboot build/kernel.sys.img`.
+
 ## Full kernel and HFS+ ramdisk
 
 `make sdcard-full` builds `build/sdcard-full/` with the firmware files,

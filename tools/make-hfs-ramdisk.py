@@ -30,6 +30,8 @@ KBT_HEADER_NODE = 1
 
 KHFSPLUS_FOLDER_RECORD = 1
 KHFSPLUS_FOLDER_THREAD_RECORD = 3
+KHFSPLUS_FILE_RECORD = 2
+KHFSPLUS_FILE_THREAD_RECORD = 4
 
 KHFSPLUS_SIG_WORD = 0x482B  # 'H+'
 KHFSPLUS_VERSION = 4
@@ -52,6 +54,8 @@ FS_CATALOG_FILE_ID = 4
 FS_ALLOCATION_FILE_ID = 6
 FS_FIRST_USER_CATALOG_ID = 16
 FS_DEV_FOLDER_ID = FS_FIRST_USER_CATALOG_ID
+FS_SBIN_FOLDER_ID = FS_FIRST_USER_CATALOG_ID + 1
+FS_INIT_FILE_ID = FS_FIRST_USER_CATALOG_ID + 2
 
 # Fixed layout of this tiny image.
 EXTENTS_START = 1
@@ -60,6 +64,11 @@ CATALOG_START = 3
 CATALOG_BLOCKS = 2
 ALLOCATION_START = 5
 ALLOCATION_BLOCKS = 1
+INIT_START = ALLOCATION_START + ALLOCATION_BLOCKS
+
+
+def blocks_for(size):
+    return (size + BLOCK_SIZE - 1) // BLOCK_SIZE
 
 
 def hfs_time(dt):
@@ -179,6 +188,21 @@ def catalog_folder_record(folder_id, date, valence=0, folder_count=0):
     return bytes(rec)
 
 
+def catalog_file_record(file_id, date, size, start, blocks):
+    rec = bytearray(248)
+    struct.pack_into(
+        ">hHIIIIIII", rec, 0,
+        KHFSPLUS_FILE_RECORD,
+        2,                  # flags: has a thread record
+        0,
+        file_id,
+        date, date, date, date, date,
+    )
+    struct.pack_into(">IIBBHI", rec, 32, 0, 0, 0, 0, 0o100755, 1)
+    write_fork(rec, 88, size, BLOCK_SIZE, blocks, [(start, blocks)])
+    return bytes(rec)
+
+
 def catalog_thread_record(record_type, parent_id, name):
     name_data, name_units = utf16_name(name)
     return struct.pack(">hHIH", record_type, 0, parent_id, name_units) + name_data
@@ -203,12 +227,13 @@ def build_extents_btree():
     return header + leaf
 
 
-def build_catalog_btree(volume_name, date):
+def build_catalog_btree(volume_name, date, init_size=0):
     # Catalog records are sorted by (parentID, name).  The root's thread
     # record (parent 2, empty name) therefore sorts before the /dev folder
     # record (parent 2, "dev").
     root_folder = (catalog_key(FS_ROOT_PARENT_ID, volume_name) +
-                   catalog_folder_record(FS_ROOT_FOLDER_ID, date, valence=1))
+                   catalog_folder_record(FS_ROOT_FOLDER_ID, date,
+                                         valence=2 if init_size else 1))
     root_thread = (catalog_key(FS_ROOT_FOLDER_ID, "") +
                    catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
                                          FS_ROOT_PARENT_ID, volume_name))
@@ -217,12 +242,29 @@ def build_catalog_btree(volume_name, date):
     dev_thread = (catalog_key(FS_DEV_FOLDER_ID, "") +
                   catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
                                         FS_ROOT_FOLDER_ID, "dev"))
+    records = [root_folder, root_thread, dev_folder]
+    if init_size:
+        records += [
+            catalog_key(FS_ROOT_FOLDER_ID, "sbin") +
+            catalog_folder_record(FS_SBIN_FOLDER_ID, date, valence=1)]
+    records += [dev_thread]
+    if init_size:
+        records += [
+            catalog_key(FS_SBIN_FOLDER_ID, "") +
+            catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
+                                  FS_ROOT_FOLDER_ID, "sbin"),
+            catalog_key(FS_SBIN_FOLDER_ID, "launchd") +
+            catalog_file_record(FS_INIT_FILE_ID, date, init_size,
+                                INIT_START, blocks_for(init_size)),
+            catalog_key(FS_INIT_FILE_ID, "") +
+            catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
+                                  FS_SBIN_FOLDER_ID, "launchd")]
 
     header = build_header_node(
         BLOCK_SIZE,
         tree_depth=1,
         root_node=1,
-        leaf_records=4,
+        leaf_records=len(records),
         first_leaf=1,
         last_leaf=1,
         max_key_length=KHFSPLUS_CATALOG_KEY_MAX,
@@ -232,8 +274,7 @@ def build_catalog_btree(volume_name, date):
         key_compare_type=KHFSCASE_FOLDING,
         attributes=KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK,
     )
-    leaf = build_leaf_node(BLOCK_SIZE,
-                           [root_folder, root_thread, dev_folder, dev_thread])
+    leaf = build_leaf_node(BLOCK_SIZE, records)
     return header + leaf
 
 
@@ -247,7 +288,7 @@ def write_fork(buf, offset, logical_size, clump_size, total_blocks, extents):
         be32(buf, offset + 20 + i * 8, count)
 
 
-def build_volume_header(total_blocks, free_blocks, date):
+def build_volume_header(total_blocks, free_blocks, date, init_size=0):
     vh = bytearray(512)
     be16(vh, 0, KHFSPLUS_SIG_WORD)
     be16(vh, 2, KHFSPLUS_VERSION)
@@ -258,16 +299,17 @@ def build_volume_header(total_blocks, free_blocks, date):
     be32(vh, 20, date)                           # modifyDate
     be32(vh, 24, date)                           # backupDate
     be32(vh, 28, date)                           # checkedDate
-    be32(vh, 32, 0)                              # fileCount
-    be32(vh, 36, 2)                              # folderCount (root and /dev)
+    be32(vh, 32, 1 if init_size else 0)          # fileCount
+    be32(vh, 36, 3 if init_size else 2)                              # folderCount (root and /dev)
     be32(vh, 40, BLOCK_SIZE)
     be32(vh, 44, total_blocks)
     be32(vh, 48, free_blocks)
     be32(vh, 52, EXTENTS_START + EXTENTS_BLOCKS +
-         CATALOG_BLOCKS + ALLOCATION_BLOCKS)     # nextAllocation
+         CATALOG_BLOCKS + ALLOCATION_BLOCKS +
+         blocks_for(init_size))                  # nextAllocation
     be32(vh, 56, BLOCK_SIZE)                     # rsrcClumpSize
     be32(vh, 60, BLOCK_SIZE)                     # dataClumpSize
-    be32(vh, 64, FS_FIRST_USER_CATALOG_ID + 1)   # nextCatalogID
+    be32(vh, 64, FS_FIRST_USER_CATALOG_ID + 3)   # nextCatalogID
     be32(vh, 68, 1)                              # writeCount
     be64(vh, 72, 0)                              # encodingsBitmap
     # finderInfo[32] stays zero.
@@ -281,7 +323,7 @@ def build_volume_header(total_blocks, free_blocks, date):
     return bytes(vh)
 
 
-def build_image(volume_name, size_mb):
+def build_image(volume_name, size_mb, init=b""):
     if not volume_name or len(volume_name) > 27:
         raise ValueError("volume name must be 1-27 characters")
     size = size_mb * 1024 * 1024
@@ -292,13 +334,18 @@ def build_image(volume_name, size_mb):
     used = {0, EXTENTS_START, EXTENTS_START + 1,
             CATALOG_START, CATALOG_START + 1, ALLOCATION_START,
             total_blocks - 1}
+    used |= set(range(INIT_START, INIT_START + blocks_for(len(init))))
+    if INIT_START + blocks_for(len(init)) > total_blocks - 2:
+        raise ValueError("the init program does not fit")
+    image_init = INIT_START * BLOCK_SIZE
     free_blocks = total_blocks - len(used)
 
     date = hfs_time(datetime(2026, 1, 1, tzinfo=timezone.utc))
     image = bytearray(size)
 
     extents = build_extents_btree()
-    catalog = build_catalog_btree(volume_name, date)
+    catalog = build_catalog_btree(volume_name, date, len(init))
+    image[image_init:image_init + len(init)] = init
     image[EXTENTS_START * BLOCK_SIZE:EXTENTS_START * BLOCK_SIZE + len(extents)] = extents
     image[CATALOG_START * BLOCK_SIZE:CATALOG_START * BLOCK_SIZE + len(catalog)] = catalog
 
@@ -308,7 +355,7 @@ def build_image(volume_name, size_mb):
     image[ALLOCATION_START * BLOCK_SIZE:
           ALLOCATION_START * BLOCK_SIZE + BLOCK_SIZE] = bitmap
 
-    vh = build_volume_header(total_blocks, free_blocks, date)
+    vh = build_volume_header(total_blocks, free_blocks, date, len(init))
     image[1024:1024 + 512] = vh
     image[size - 1024:size - 512] = vh
     return bytes(image)
@@ -322,18 +369,20 @@ def main():
                     help="volume size in MiB (default: 4)")
     ap.add_argument("--volume-name", default="PiZXNU",
                     help="HFS+ volume name (default: PiZXNU)")
+    ap.add_argument("--init", help="program to install as /sbin/launchd")
     args = ap.parse_args()
 
-    image = build_image(args.volume_name, args.size_mb)
+    init = b""
+    if args.init:
+        with open(args.init, "rb") as f:
+            init = f.read()
+    image = build_image(args.volume_name, args.size_mb, init)
     with open(args.output, "wb") as f:
         f.write(image)
 
-    used = {0, EXTENTS_START, EXTENTS_START + 1,
-            CATALOG_START, CATALOG_START + 1, ALLOCATION_START,
-            (args.size_mb * 1024 * 1024 // BLOCK_SIZE) - 1}
     print(f"Wrote {args.output}: {len(image)} bytes, HFS+ volume "
-          f"{args.volume_name!r} with /dev, {len(used)} used blocks, "
-          f"{args.size_mb * 1024 * 1024 // BLOCK_SIZE - len(used)} free")
+          f"{args.volume_name!r} with /dev"
+          + (f" and /sbin/launchd ({len(init)} bytes)" if init else ""))
 
 
 if __name__ == "__main__":

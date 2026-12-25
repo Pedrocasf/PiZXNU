@@ -194,16 +194,23 @@ machine_processor_shutdown(thread_t thread,
 void
 halt_all_cpus(boolean_t reboot)
 {
+	extern void pe_arm_reset(void) __attribute__((noreturn));
+	extern void arm_console_hold(boolean_t, const char *) __attribute__((noreturn));
+
+	/*
+	 * PEHaltRestart() tells IOKit's power management; no driver switches
+	 * the board off yet, so it returns. The board has no power switch
+	 * either: a halt keeps the consoles alive for tools/piload.
+	 */
 	if (reboot) {
 		printf("MACH Reboot\n");
 		PEHaltRestart(kPERestartCPU);
+		pe_arm_reset();
 	} else {
 		printf("CPU halted\n");
 		PEHaltRestart(kPEHaltCPU);
+		arm_console_hold(TRUE, "CPU halted");
 	}
-
-	for (;;)
-		__asm__ volatile("mcr p15, 0, %0, c7, c0, 4" :: "r"(0) : "memory");
 }
 
 void

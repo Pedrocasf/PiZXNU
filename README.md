@@ -20,6 +20,7 @@ make sdcard                     # build/sdcard/: firmware + early kernel for a r
 
 make full                       # full XNU mach_kernel, PiBoot image and HFS+ ramdisk
 make test-full                  # boot the full kernel with the ramdisk on QEMU
+make test-syscalls              # run a test program as process 1: system calls, fork, exec
 make test-sd                    # boot it with the HFS+ image as a raw SD card
 make test-sd-mbr                # MBR disk with the HFS+ image in partition 2
 make sdcard-full                # full kernel + ramdisk + firmware for a real Pi Zero

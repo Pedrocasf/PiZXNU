@@ -258,6 +258,31 @@ void munge_wlw(const void *, void *);
 void munge_wwwl(const void *, void *);  
 void munge_wwwwl(const void *, void *);  
 void munge_wwwwwl(const void *, void *);  
+#elif defined(__arm__)
+void munge_w(const void *, void *);
+void munge_ww(const void *, void *);
+void munge_www(const void *, void *);
+void munge_wwww(const void *, void *);
+void munge_wwwww(const void *, void *);
+void munge_wwwwww(const void *, void *);
+void munge_wwwwwww(const void *, void *);
+void munge_wwwwwwww(const void *, void *);
+void munge_l(const void *, void *);
+void munge_lw(const void *, void *);
+void munge_lwww(const void *, void *);
+void munge_wl(const void *, void *);
+void munge_wlw(const void *, void *);
+void munge_wwwl(const void *, void *);
+void munge_wwwwl(const void *, void *);
+void munge_wwwwwl(const void *, void *);
+#define munge_d  NULL
+#define munge_dd  NULL
+#define munge_ddd  NULL
+#define munge_dddd  NULL
+#define munge_ddddd  NULL
+#define munge_dddddd  NULL
+#define munge_ddddddd  NULL
+#define munge_dddddddd  NULL
 #else 
 #define munge_w  NULL 
 #define munge_ww  NULL 

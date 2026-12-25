@@ -36,13 +36,15 @@
  * user mode and takes any pending AST (the same job return_from_trap does on
  * x86).
  *
- * System calls: the iOS ARM ABI (svc #0x80, number in r12) is handled by
- * bsd/dev/arm/systemcalls.c in phase 5; until then an SWI is an error.
+ * System calls: the iOS ARM ABI is svc #0x80 with the number in r12. Positive
+ * numbers and 0 are BSD calls (bsd/dev/arm/systemcalls.c), negative ones Mach
+ * traps, and 0x80000000 a machine-dependent call (both in bsd_arm.c).
  */
 
 #include <mach/mach_types.h>
 #include <mach/boolean.h>
 #include <mach/kern_return.h>
+#include <mach/exception.h>
 #include <mach/vm_param.h>
 #include <mach/vm_prot.h>
 #include <kern/thread.h>
@@ -119,18 +121,42 @@ saved_state_is_user(arm_saved_state_t *state)
 	return (mode == 0x10) || (mode == 0x1f);	/* USR or SYS */
 }
 
+/* bsd_arm.c and bsd/dev/arm/systemcalls.c */
+extern void	arm_user_exception(int, mach_exception_code_t,
+		    mach_exception_subcode_t);
+extern void	mach_call_munger(arm_saved_state_t *);
+extern void	machdep_call(arm_saved_state_t *);
+extern void	unix_syscall(arm_saved_state_t *);
+
 void
 sleh_undef(arm_saved_state_t *state)
 {
-	panic("undefined instruction at 0x%08x (cpsr 0x%08x, r0 0x%08x)",
+	if (saved_state_is_user(state)) {
+		/* lr points after the instruction; report the instruction. */
+		state->pc -= (state->cpsr & 0x20) ? 2 : 4;
+		ml_set_interrupts_enabled(TRUE);
+		arm_user_exception(EXC_BAD_INSTRUCTION, EXC_ARM_UNDEFINED, state->pc);
+		/*NOTREACHED*/
+	}
+	panic("undefined instruction before 0x%08x (cpsr 0x%08x, r0 0x%08x)",
 	    state->pc, state->cpsr, state->r[0]);
 }
 
 void
 sleh_swi(arm_saved_state_t *state)
 {
-	panic("unimplemented system call %d (pc 0x%08x cpsr 0x%08x)",
-	    (int)state->r[12], state->pc, state->cpsr);
+	if (!saved_state_is_user(state))
+		panic("svc in the kernel (pc 0x%08x cpsr 0x%08x)",
+		    state->pc, state->cpsr);
+
+	/* Everything is saved in the thread: system calls may block. */
+	ml_set_interrupts_enabled(TRUE);
+	if (state->r[12] == 0x80000000u)
+		machdep_call(state);
+	else if ((int)state->r[12] < 0)
+		mach_call_munger(state);
+	else
+		unix_syscall(state);
 }
 
 void
@@ -171,11 +197,32 @@ sleh_abort(arm_saved_state_t *state, int type)
 		pmap_t pmap = map->pmap;
 
 		if (fault_is_vm(fsr)) {
+			kern_return_t kr;
+
 			if (arm_fast_fault(pmap, va, prot, TRUE) == KERN_SUCCESS)
 				return;
-			if (vm_fault(map, va, prot, FALSE, THREAD_UNINT, NULL,
-			    0) == KERN_SUCCESS)
+			kr = vm_fault(map, va, prot, FALSE, THREAD_ABORTSAFE,
+			    NULL, 0);
+			/* Aborted: a signal or termination is waiting. */
+			if (kr == KERN_SUCCESS || kr == KERN_ABORTED)
 				return;
+			if (cur->task != kernel_task) {
+				arm_user_exception(EXC_BAD_ACCESS, kr, far);
+				/*NOTREACHED*/
+			}
+		} else if (cur->task != kernel_task) {
+			switch (((fsr >> 6) & 0x10) | (fsr & 0xf)) {
+			case 0x1:
+				arm_user_exception(EXC_BAD_ACCESS,
+				    EXC_ARM_DA_ALIGN, far);
+				/*NOTREACHED*/
+			case 0x2:	/* bkpt */
+				arm_user_exception(EXC_BREAKPOINT,
+				    EXC_ARM_BREAKPOINT, far);
+				/*NOTREACHED*/
+			default:	/* external aborts are the kernel's problem */
+				break;
+			}
 		}
 
 		arm_saved_state_t *upcb = cur->machine.upcb;

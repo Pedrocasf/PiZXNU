@@ -12,6 +12,9 @@
 #                reaches BSD init
 #   make test-threads  boot it with threadtest=1: context switches, kernel
 #                preemption and user-mode code (osfmk/arm/thread_test.c)
+#   make test-syscalls  boot it with user/systest.c as /sbin/launchd: system calls,
+#                Mach traps, fork, exec and faults in user programs
+#   make systest-image  build/kernel.sys.img: the same test for a real Pi
 #   make threadtest-image  build/kernel.threads.img: the same test for a real Pi;
 #                run it with tools/piload --piboot build/kernel.threads.img
 #   make usbdiag-image  build/kernel.usbdiag.img: a PiBoot that blinks how far
@@ -77,7 +80,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads threadtest-image usbdiag-image test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image test-syscalls test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -186,6 +189,31 @@ usbdiag-image: $(BUILD)/kernel.usbdiag.img
 
 threadtest-image: full
 	$(MAKE) $(BUILD)/kernel.threads.img
+
+# System calls: user/systest.c as /sbin/launchd on its own ramdisk.
+$(BUILD)/systest: user/systest.c
+	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector -msoft-float \
+	    -Os -Wall -Wextra -c -o $@.o $<
+	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
+
+$(BUILD)/ramdisk.sys.img: $(BUILD)/systest tools/make-hfs-ramdisk.py
+	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/systest --size-mb 1 --output $@
+
+$(BUILD)/piboot/ramdisk_blob_sys.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.sys.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.sys.img"' -c $< -o $@
+
+$(BUILD)/piboot_sys.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_sys.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.sys.img: $(BUILD)/piboot_sys.elf
+	llvm-objcopy -O binary $< $@
+
+systest-image: full
+	$(MAKE) $(BUILD)/kernel.sys.img
+
+test-syscalls: full $(BUILD)/ramdisk.sys.img
+	boot/qemu-syscalls.sh
 
 test-threads: full $(RAMDISK_IMG)
 	boot/qemu-threads.sh
