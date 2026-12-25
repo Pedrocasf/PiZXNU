@@ -16,7 +16,7 @@ out="${IOS_OUT:-$root/build}"
 mkdir -p "$out"
 log="$out/serial-ios.log"
 kernel="$root/build/kernel.full.img"
-args=(-append "debug=0x8 serial=3 rd=disk0s1 iosdev=${IOS_DEVICE:-N72AP,iPod2,1} ${BOOT_ARGS:-}")
+args=(-append "debug=0x8 serial=3 rd=disk0s1 iosdev=${IOS_DEVICE:-N72DEV,iPod2,1} ${BOOT_ARGS:-}")
 if [ -n "${IOS_CARD:-}" ]; then
     # No -append: the real firmware passes no arguments either.
     sd="$IOS_CARD"

@@ -345,8 +345,8 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 85 checks of
-   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, faults, VFP,
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 100 checks of
+   BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, compressed files, faults, VFP,
    signal handlers, the commpage, the display and the touch panel. All
    passed on a real Pi Zero v1.3 the same day. To test touch there, send
    `tap 80 120` while it waits for one; without it that check is left out. The test leaves a pattern on the screen: red,
@@ -688,9 +688,30 @@ when phase 5 starts.
      `systrace=2` also Mach traps; `tools/systrace.py` adds the names.
    - iOS chooses its settings by device, and a system image only has those of
      the device it was made for. The boot argument `iosdev=<board>,<model>`
-     (`iosdev=N72AP,iPod2,1` for the iPod touch 2G image) makes PiBoot put
+     (`iosdev=N72DEV,iPod2,1` for the iPod touch 2G image) makes PiBoot put
      that name first in the device tree; without it the board is
      `RaspberryPi,Zero`. `boot/qemu-ios.sh` passes it.
+   - **Activation.** A real iPod is `N72AP`. With that name lockdownd waits
+     for an activation record, which a Pi cannot get, and SpringBoard shows
+     "connect to iTunes". lockdownd takes a board whose name ends in `DEV`
+     for a development board and counts it as activated. No file of Apple's
+     is changed, and no server is asked. SpringBoard still finds the iPod's
+     icon layout.
+   - **Compressed files.** More than half of the files of the iOS system
+     volume, all of its texts among them, are compressed (decmpfs). XNU
+     leaves unpacking to an extension Apple never published;
+     `bsd/kern/decmpfs_zlib.c` does it for types 3 (in an attribute) and 4
+     (in the resource fork), the only ones on the volume. Without it iOS
+     shows the names of its texts, such as `ENTER_PASSCODE`.
+   - This needs the kernel option `hfs_compression` (`bsd/conf/MASTER.arm`).
+     After an option changes, `config` can leave its header in
+     `build/xnu/obj` empty, and objects are not rebuilt when a header
+     changes: delete `build/xnu/obj` first if you built before.
+   - **Passcode.** iOS asks a service named `AppleKeyStore` whether the
+     device is locked and, if there is none, wants a passcode that nobody
+     set. Ours (`iokit/Drivers/misc/drvPiKeyStore`) says that there is no
+     passcode and refuses everything about keys, so a passcode cannot be set
+     and nothing on the card is protected.
    - configd needs `SystemPowerProfileOverrideDict` (or
      `SystemPowerProfiles`) on `IOPMrootDomain`: without them it changes a
      read-only dictionary and crashes. The platform expert publishes one with
@@ -699,16 +720,17 @@ when phase 5 starts.
      ("SC! ... stack"), and "SX" lines tell how each process ended.
      `IOS_SD_WRITE=1` keeps what iOS writes, such as its crash reports; use it
      on a copy of the image.
-   - SpringBoard runs and shows its activation screen ("connect to iTunes")
-     about 70 s after the start in QEMU; `IOS_SCREEN="50 74" boot/qemu-ios.sh`
+   - SpringBoard shows its lock screen about 65 s after the start in QEMU.
+     It unlocks to the home screen, and Settings, Notes and Safari open; `IOS_SCREEN="50 74" boot/qemu-ios.sh`
      saves the screen at those times.
    - iOS has two system calls 1504.15.3 lacks, `pid_hibernate` (434) and
      `pid_shutdown_sockets` (435). All others it calls have a number here.
    - Our MIG gives back every port argument without looking whether there is
      one, so `ipc_port_release_send()` does.
    - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
-     `sysctl` and `proc_info` requests return `ENOTSUP`. iOS is not
-     activated, so there is nothing on the screen to press yet.
+     `sysctl` and `proc_info` requests return `ENOTSUP`. There
+     is no network, sound, clock or battery: it is always January 1, and the
+     battery looks empty.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
    touch panel remain.
