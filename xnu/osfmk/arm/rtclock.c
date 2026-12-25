@@ -149,7 +149,20 @@ setPop(uint64_t time)
 			delta = 0x7FFFFFFFULL;
 	}
 
-	arm_systimer_write_compare(1, (uint32_t)(now + delta));
+	/*
+	 * The timer matches only when the counter equals the compare value. If
+	 * the counter got there before the write did, the next match is 71
+	 * minutes away, so check, and try again further ahead.
+	 */
+	for (;;) {
+		arm_systimer_write_compare(1, (uint32_t)(now + delta));
+		if (arm_systimer_now() < now + delta ||
+		    (arm_systimer_irq_status() & SYSTIMER_CS_M1))
+			break;
+		now = arm_systimer_now();
+		if (delta < 1000)
+			delta *= 2;
+	}
 	return (int)delta;
 }
 
