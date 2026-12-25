@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Sends a kernel to PiBoot's load window and shows the console.
 #   tools/piload [--piboot] [--no-monitor] [--port PORT] [--wait SECONDS]
-#          [--status SECONDS[,SECONDS...]] [FILE]
+#          [--status SECONDS[,SECONDS...]] [--input SCRIPT] [--touch] [FILE]
+#   tools/piload --attach [--input SCRIPT] [--touch]
 # FILE defaults to build/mach_kernel.early (build/kernel.img with --piboot).
 # --status (Windows/WSL) asks the kernel for a report on all threads so long
 # after sending; Ctrl-T does the same by hand.
+# --touch (Windows/WSL) opens a window that stands for the iPod's screen: the
+# mouse is a finger, and there are buttons. --input "SECONDS:ACTION;..." does
+# it by script, as in "60:home;62:swipe 60 420 280 420" (tools/pi_input.py).
+# --attach sends nothing and joins the kernel that is running.
 # Under WSL the Pi's USB serial port belongs to Windows, so this runs
 # tools/piload.ps1 there; elsewhere it runs tools/piload.py.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-piboot=0 monitor=1 port="" file="" wait="" status=""
+piboot=0 monitor=1 port="" file="" wait="" status="" input="" touch=0 attach=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --piboot) piboot=1 ;;
@@ -17,26 +22,37 @@ while [ $# -gt 0 ]; do
         --port) port="$2"; shift ;;
         --wait) wait="$2"; shift ;;   # Windows/WSL: how long to wait for the Pi to appear
         --status) status="$2"; shift ;;
-        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        --input) input="$2"; shift ;;
+        --touch) touch=1 ;;
+        --attach) attach=1 ;;
+        -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
         *) file="$1" ;;
     esac
     shift
 done
-[ -n "$file" ] || file="$root/build/$([ $piboot = 1 ] && echo kernel.img || echo mach_kernel.early)"
-[ -f "$file" ] || { echo "piload: $file not found (run make)" >&2; exit 1; }
+[ $attach = 1 ] || [ -n "$file" ] || file="$root/build/$([ $piboot = 1 ] && echo kernel.img || echo mach_kernel.early)"
+[ $attach = 1 ] || [ -f "$file" ] || { echo "piload: $file not found (run make)" >&2; exit 1; }
 
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 if grep -qi microsoft /proc/version 2>/dev/null && [ -x "$ps" ] && [[ "$port" != /dev/* && "$port" != unix:* ]]; then
-    args=(-NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$root/tools/piload.ps1")" "$(wslpath -w "$file")")
+    args=(-NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$root/tools/piload.ps1")")
+    if [ $attach = 1 ]; then args+=(-Attach); else args+=("$(wslpath -w "$file")"); fi
     [ $piboot = 1 ] && args+=(-PiBoot)
     [ $monitor = 0 ] && args+=(-NoMonitor)
     [ -n "$port" ] && args+=(-Port "$port")
     [ -n "$wait" ] && args+=(-Wait "$wait")
     [ -n "$status" ] && args+=(-Status "$status")
+    [ $touch = 1 ] && args+=(-Touch)
+    if [ -n "$input" ]; then
+        send="$(python3 -B "$root/tools/pi_input.py" "$input")"
+        args+=(-Send "$send")
+    fi
     exec "$ps" "${args[@]}"
 fi
-args=("$file")
+[ $touch = 0 ] || { echo "piload: --touch needs Windows; use --input" >&2; exit 1; }
+if [ $attach = 1 ]; then args=(--attach); else args=("$file"); fi
 [ $piboot = 1 ] && args+=(--piboot)
 [ $monitor = 0 ] && args+=(--no-monitor)
 [ -n "$port" ] && args+=(--port "$port")
+[ -n "$input" ] && args+=(--input "$input")
 exec python3 "$root/tools/piload.py" "${args[@]}"

@@ -4,22 +4,28 @@ Sends a kernel (or a new PiBoot) to PiBoot's load window over the Pi's USB
 serial console, then shows the console. Windows PowerShell 5.1 or later.
 
 .DESCRIPTION
-  piload.ps1 [-Port COM12] [-Wait SECONDS] [-PiBoot] [-NoMonitor] FILE
+  piload.ps1 [-Port COM12] [-Wait SECONDS] [-PiBoot] [-NoMonitor] [-Touch] FILE
+  piload.ps1 [-Port COM12] [-Touch] -Attach
 
 FILE is a Mach-O kernel (build\mach_kernel.early) or, with -PiBoot, a PiBoot
 image (build\kernel.img). The port defaults to the Pi's USB serial device
 (USB ID 1209:0001). If a PiZXNU kernel is running, piload asks it to reset
 ("PZXR") and waits for PiBoot's load window. Protocol: boot/piboot/loader.c.
+-Attach sends nothing and joins the kernel that is running. -Touch opens a
+window that stands for the iPod's screen: the mouse is a finger.
 From WSL, run tools/piload, which calls this script.
 #>
 param(
-    [Parameter(Mandatory = $true, Position = 0)][string]$File,
+    [Parameter(Position = 0)][string]$File = "",
     [string]$Port = "",
     [int]$Baud = 115200,
     [int]$Wait = 30,            # seconds to wait for the port to appear
     [switch]$PiBoot,
     [switch]$NoMonitor,
-    [string]$Status = ""        # seconds after sending: ask for thread reports (Ctrl-T)
+    [string]$Status = "",       # seconds after sending: ask for thread reports (Ctrl-T)
+    [string]$Send = "",         # SECONDS=HEX,...: bytes to send then (tools/pi_input.py)
+    [switch]$Touch,
+    [switch]$Attach
 )
 $ErrorActionPreference = "Stop"
 
@@ -152,6 +158,8 @@ function Get-Crc32([byte[]]$data) {
     return [uint32]($crc -bxor [uint32]::MaxValue)
 }
 
+if ([bool]$File -eq [bool]$Attach) { throw "give a file, or -Attach" }
+if (-not $Attach) {
 $payload = [System.IO.File]::ReadAllBytes((Resolve-Path $File).ProviderPath)
 if (-not $PiBoot -and -not ($payload[0] -eq 0xCE -and $payload[1] -eq 0xFA -and $payload[2] -eq 0xED -and $payload[3] -eq 0xFE)) {
     throw "$File is not a 32-bit Mach-O; use -PiBoot for a PiBoot image"
@@ -163,12 +171,13 @@ $hdr = New-Object byte[] 16
 [BitConverter]::GetBytes([uint32]$type).CopyTo($hdr, 4)
 [BitConverter]::GetBytes([uint32]$payload.Length).CopyTo($hdr, 8)
 [BitConverter]::GetBytes([uint32]$crc).CopyTo($hdr, 12)
+}
 
 $name = Find-PiPort
 Note ("waiting for " + $(if ($name) { $name } else { "the Pi's USB serial port (1209:0001)" }))
 if (-not (Open-Pi $Wait)) { throw "no serial port appeared" }
 
-$sent = $false; $resetSent = $false
+$sent = [bool]$Attach; $resetSent = $false
 $deadline = (Get-Date).AddSeconds(60)
 while (-not $sent -and (Get-Date) -lt $deadline) {
     try {
@@ -214,6 +223,50 @@ $keys = $true
 try { $null = [Console]::KeyAvailable } catch { $keys = $false }
 Note ($(if ($keys) { "console; Ctrl-C quits" } else { "console (output only: no keyboard here); Ctrl-C quits" }))
 $statusAt = @($Status -split ',' | Where-Object { $_ } | ForEach-Object { [double]$_ })
+$sendAt = @($Send -split ',' | Where-Object { $_ })
+$sendNext = 0
+
+# The window: iOS's screen at 1.5 times its size. What the mouse
+# does there goes into $touchOut, as commands for the kernel
+# (xnu/pexpert/pexpert/arm/console_input.h).
+$script:touchOut = New-Object System.Collections.Queue
+$script:touchMove = $null
+$script:form = $null
+function Touch-Command($letter, $panel, $e) {
+    $x = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $e.X / $panel.ClientSize.Width)))
+    $y = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $e.Y / $panel.ClientSize.Height)))
+    return ("{0}{1}{2:x4}{3:x4}" -f [char]0x10, $letter, $x, $y)
+}
+if ($Touch) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $script:form = New-Object System.Windows.Forms.Form
+    $script:form.Text = "PiZXNU touch"
+    $script:form.FormBorderStyle = "FixedSingle"
+    $script:form.MaximizeBox = $false
+    $script:form.ClientSize = New-Object System.Drawing.Size 480, 770
+    $panel = New-Object System.Windows.Forms.Panel
+    $panel.Size = New-Object System.Drawing.Size 480, 720
+    $panel.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 36)
+    $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $panel.Add_MouseDown({ param($s, $e)
+        if ($e.Button -eq "Left") { $script:touchOut.Enqueue((Touch-Command 't' $s $e)) } })
+    $panel.Add_MouseMove({ param($s, $e)
+        if ($e.Button -eq "Left") { $script:touchMove = Touch-Command 't' $s $e } })
+    $panel.Add_MouseUp({ param($s, $e)
+        if ($e.Button -eq "Left") { $script:touchMove = $null; $script:touchOut.Enqueue((Touch-Command 'u' $s $e)) } })
+    $script:form.Controls.Add($panel)
+    $left = 0
+    foreach ($b in @(@("Home", "0040"), @("Power", "0030"), @("Volume -", "00ea"), @("Volume +", "00e9"))) {
+        $button = New-Object System.Windows.Forms.Button
+        $button.Text = $b[0]; $button.Tag = $b[1]
+        $button.SetBounds($left, 724, 120, 42); $left += 120
+        $button.Add_MouseDown({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "1") })
+        $button.Add_MouseUp({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "0") })
+        $script:form.Controls.Add($button)
+    }
+    $script:form.Show()
+    Note "touch window open; closing it quits"
+}
 $monitorStart = Get-Date
 try {
     while ($true) {
@@ -222,7 +275,20 @@ try {
                 if (-not (Open-Pi 0.5)) { continue }
                 Note "port is back"
             }
-            $null = Read-Pi 50
+            $null = Read-Pi $(if ($Touch -or $sendNext -lt $sendAt.Count) { 10 } else { 50 })
+            if ($script:form) {
+                [System.Windows.Forms.Application]::DoEvents()
+                if (-not $script:form.Visible) { break }
+                while ($script:touchOut.Count) { $script:sp.Write($script:touchOut.Dequeue()) }
+                if ($script:touchMove) { $script:sp.Write($script:touchMove); $script:touchMove = $null }
+            }
+            if ($sendNext -lt $sendAt.Count) {
+                $when, $hex = $sendAt[$sendNext] -split '='
+                if (((Get-Date) - $monitorStart).TotalSeconds -ge [double]$when) {
+                    $sendNext++
+                    $script:sp.Write((-join ($hex -split '(..)' | Where-Object { $_ } | ForEach-Object { [char][Convert]::ToInt32($_, 16) })))
+                }
+            }
             if ($script:pending.Length) { [Console]::Out.Write($script:pending); $script:pending = "" }
             if ($statusAt.Count -and ((Get-Date) - $monitorStart).TotalSeconds -ge $statusAt[0]) {
                 $statusAt = @($statusAt | Select-Object -Skip 1)
@@ -237,4 +303,4 @@ try {
             Note "port went away (USB re-enumeration?); waiting"
         }
     }
-} finally { Close-Pi }
+} finally { Close-Pi; if ($script:form) { $script:form.Dispose() } }

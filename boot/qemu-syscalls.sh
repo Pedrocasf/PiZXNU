@@ -9,12 +9,20 @@ tmp="$(mktemp -d /tmp/pzmon.XXXXXX)"	# short, as a socket's path must be
 rm -f "$log"
 "$root/tools/prefix/bin/qemu-system-arm" -M raspi0 \
     -kernel "$root/build/kernel.full.img" -initrd "$root/build/ramdisk.sys.img" \
-    -append "debug=0x8 serial=3" -serial "file:$log" \
+    -append "debug=0x8 serial=3" -serial chardev:console \
+    -chardev "socket,id=console,path=$tmp/serial,server=on,wait=off,logfile=$log" \
     -display none -monitor "unix:$tmp/monitor,server=on,wait=off" 2>/dev/null &
 qemu=$!
-trap 'kill $qemu 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
+input=
+trap 'kill $qemu $input 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
 for _ in $(seq $((${QEMU_TIMEOUT:-30} * 2))); do
     sleep 0.5
+    if [ -z "${tapped:-}" ] && grep -aq "waiting for a tap" "$log" 2>/dev/null; then
+        tapped=1
+        python3 "$root/tools/piload.py" --port "unix:$tmp/serial" --attach \
+            --input "0:tap 80 120" < /dev/null > /dev/null 2>&1 &
+        input=$!
+    fi
     grep -aqE "syscall self-test: (ok|FAILED [0-9]+ of)|panic\(" "$log" 2>/dev/null && break
 done
 if grep -aqF "syscall self-test: ok (" "$log"; then
@@ -22,6 +30,11 @@ if grep -aqF "syscall self-test: ok (" "$log"; then
 else
     echo "FAIL  [syscalls] syscall self-test"; echo "--- serial log ---"
     tr -d '\r' < "$log" | tail -60; exit 1
+fi
+if grep -aqF "syscall self-test: tap received" "$log"; then
+    echo "ok    [syscalls] a tap sent over the console arrives"
+else
+    echo "FAIL  [syscalls] a tap sent over the console"; exit 1
 fi
 # The test leaves a pattern on the display: is it on the screen?
 python3 "$root/tools/qemu-screen.py" "$tmp/monitor" "$root/build" 0

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Send a kernel (or a new PiBoot) to PiBoot's load window, then show the console.
 
-    piload.py [--port PORT] [--piboot] [--no-monitor] FILE
+    piload.py [--port PORT] [--piboot] [--no-monitor] [--input SCRIPT] FILE
+    piload.py [--port PORT] [--input SCRIPT] --attach
 
 FILE is a Mach-O kernel (build/mach_kernel.early) or, with --piboot, a PiBoot
 image (build/kernel.img). PORT is a serial device such as /dev/ttyACM0 (the
@@ -12,6 +13,8 @@ QEMU "-serial unix:PATH,server" socket. It defaults to the first
 If the Pi is already running a PiZXNU kernel, piload asks it to reset (it
 sends "PZXR"), waits for PiBoot's load window and sends the file. Protocol:
 see boot/piboot/loader.c. Needs only the Python standard library.
+--attach sends no kernel, it shows the console of the one that runs.
+--input presses buttons and touches the screen; see tools/pi_input.py.
 On Windows (and from WSL) use tools/piload.ps1 / tools/piload instead.
 """
 import argparse
@@ -25,6 +28,9 @@ import termios
 import time
 import tty
 import zlib
+
+sys.dont_write_bytecode = True
+import pi_input  # noqa: E402
 
 READY = b"PZXL-READY\n"
 
@@ -173,10 +179,11 @@ def deliver(link, con, kind, payload):
     return False
 
 
-def monitor(link, con):
+def monitor(link, con, inputs):
     note("console; Ctrl-] quits")
     stdin_tty = os.isatty(0)
     old = termios.tcgetattr(0) if stdin_tty else None
+    start = time.monotonic()
     if stdin_tty:
         tty.setraw(0)
     try:
@@ -186,8 +193,13 @@ def monitor(link, con):
                     continue
                 note("port is back")
             fds = [link.fd] + ([0] if stdin_tty else [])
-            r, _, _ = select.select(fds, [], [], 0.5)
+            wait = 0.5
+            if inputs:
+                wait = max(0, min(wait, start + inputs[0][0] - time.monotonic()))
+            r, _, _ = select.select(fds, [], [], wait)
             try:
+                if inputs and time.monotonic() >= start + inputs[0][0]:
+                    link.write(inputs.pop(0)[1])
                 if link.fd in r:
                     data = link.read(0)
                     sys.stdout.buffer.write(data.replace(b"\n", b"\r\n") if stdin_tty else data)
@@ -207,24 +219,29 @@ def monitor(link, con):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("file")
+    ap.add_argument("file", nargs="?")
+    ap.add_argument("--attach", action="store_true", help="send no kernel, only show the console")
+    ap.add_argument("--input", default="", help='"SECONDS:ACTION;...", as "5:home;7:tap 160 240"')
     ap.add_argument("--port", help="serial device or unix:PATH (default: first /dev/ttyACM*)")
     ap.add_argument("--baud", type=int, default=115200, help="for a GPIO UART adapter")
     ap.add_argument("--piboot", action="store_true", help="FILE is a PiBoot kernel.img, not a Mach-O kernel")
     ap.add_argument("--no-monitor", action="store_true", help="exit once the file is sent")
     a = ap.parse_args()
 
-    payload = open(a.file, "rb").read()
-    if not a.piboot and payload[:4] != b"\xce\xfa\xed\xfe":
+    if bool(a.file) == a.attach:
+        ap.error("give a file, or --attach")
+    inputs = pi_input.expand(a.input)
+    payload = open(a.file, "rb").read() if a.file else b""
+    if a.file and not a.piboot and payload[:4] != b"\xce\xfa\xed\xfe":
         sys.exit("%s is not a 32-bit Mach-O; use --piboot for a PiBoot image" % a.file)
     link, con = Link(a.port, a.baud), Console()
     note("waiting for %s" % (link.path() or "a /dev/ttyACM* port"))
     if not link.open(30):
         sys.exit("no serial port appeared")
-    if not deliver(link, con, 1 if a.piboot else 0, payload):
+    if a.file and not deliver(link, con, 1 if a.piboot else 0, payload):
         sys.exit(1)
     if not a.no_monitor:
-        monitor(link, con)
+        monitor(link, con, inputs)
 
 
 if __name__ == "__main__":

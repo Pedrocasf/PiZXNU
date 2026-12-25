@@ -11,6 +11,7 @@ DATAFILES = \
         boot.h \
         bcm2835.h \
         usbserial.h \
+        console_input.h \
 	protos.h
 
 INSTALL_MD_LIST	= ${DATAFILES}

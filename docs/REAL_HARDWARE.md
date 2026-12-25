@@ -116,6 +116,20 @@ restarts the machine, over and over.
 New kernels don't need the card: `tools/piload --piboot build/kernel.ios.img`
 restarts the running system and sends one over USB.
 
+The PC can touch the screen and press the buttons over the same USB cable:
+
+```sh
+tools/piload --attach --touch                       # Windows/WSL: a window
+tools/piload --attach --input "0:home;3:tap 160 240;5:swipe 60 420 280 420"
+```
+
+`--touch` opens a window that stands for the iPod's screen; the mouse is the
+finger, and there are Home, Power and volume buttons below. `--input` does the
+same by script (`tools/pi_input.py` lists the actions; points are in iOS's
+320x480 pixels). Leave out `--attach` to send a kernel first; times then count
+from the moment it is sent. When iOS has turned its screen off, Home or Power
+turns it on again and a touch does not, as on an iPod.
+
 If iOS seems stuck, Ctrl-T on the console (or `tools/piload --status 60`)
 prints a report on every thread: state, what it waits for, user and kernel
 addresses. It comes from its own timer interrupt, which also answers the USB

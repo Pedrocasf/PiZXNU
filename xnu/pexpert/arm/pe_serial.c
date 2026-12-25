@@ -10,6 +10,7 @@
 #include <mach/boolean.h>
 #include <pexpert/arm/bcm2835.h>
 #include <pexpert/arm/usbserial.h>
+#include <pexpert/arm/console_input.h>
 
 int  serial_init(void);
 void serial_putc(char c);
@@ -91,8 +92,12 @@ int	cngetc(void);
 int	_serial_getc(int unit, int line, boolean_t wait, boolean_t raw);
 int	pe_arm_console_tick(void);
 
-static uint8_t	input[256];			/* read by the timer interrupt */
+static uint8_t	input[256];			/* what was typed */
 static uint32_t	input_head, input_tail;		/* free-running */
+static int	status_wanted;			/* a Ctrl-T came in */
+
+static pe_arm_input_handler_t	input_handler;
+static void			*input_context;
 
 static inline uint32_t
 irq_off(void)
@@ -141,35 +146,85 @@ cnputcusr(char c)
 	cnputc(c);
 }
 
-int
-cngetc(void)
+void
+pe_arm_set_input_handler(pe_arm_input_handler_t handler, void *context)
 {
 	uint32_t s = irq_off();
-	int c = (input_head != input_tail) ?
-	    input[input_tail++ % sizeof(input)] : any_getc();
 
+	input_handler = handler;
+	input_context = context;
 	irq_restore(s);
-	return c;
 }
 
 /*
- * Keep the USB console alive and read what came in. PIZXNU_RESET_MAGIC from
- * tools/piload restarts the board; returns 1 for a Ctrl-T, which asks for a
- * report on all threads. Runs in the timer interrupt.
+ * Touches and buttons (pexpert/arm/console_input.h). Returns 1 if c belongs
+ * to such a command; anything unexpected ends it.
  */
-int
-pe_arm_console_tick(void)
+static int
+input_command(int c)
+{
+	static uint8_t kind, digits;		/* kind: 0 outside, 1 at the letter */
+	static uint32_t value;
+	pe_arm_input_t in;
+
+	if (c == PE_ARM_INPUT_ESCAPE) {
+		kind = 1;
+		return 1;
+	}
+	if (kind == 0)
+		return 0;
+	if (kind == 1) {
+		kind = (c == 't' || c == 'u' || c == 'k') ? (uint8_t)c : 0;
+		digits = 0;
+		value = 0;
+		return kind != 0;
+	}
+	if (c >= '0' && c <= '9')
+		c -= '0';
+	else if (c >= 'a' && c <= 'f')
+		c -= 'a' - 10;
+	else {
+		kind = 0;
+		return 0;
+	}
+	value = value << 4 | (uint32_t)c;
+	if (++digits < (kind == 'k' ? 5 : 8))
+		return 1;
+	in.x = in.y = in.usage = 0;
+	if (kind == 'k') {
+		in.kind = PE_ARM_INPUT_KEY;
+		in.down = (value & 0xf) != 0;
+		in.usage = (uint16_t)(value >> 4);
+	} else {
+		in.kind = PE_ARM_INPUT_TOUCH;
+		in.down = kind == 't';
+		in.x = value >> 16;
+		in.y = value & 0xffff;
+	}
+	kind = 0;
+	if (input_handler)
+		input_handler(input_context, &in);
+	return 1;
+}
+
+/*
+ * Read what came in, with interrupts off. PIZXNU_RESET_MAGIC from
+ * tools/piload restarts the board.
+ */
+static void
+take_input(void)
 {
 	static const char magic[] = PIZXNU_RESET_MAGIC;
 	static uint32_t match;
-	int c, status = 0;
+	int c;
 
-	usbser_poll();
 	while ((c = any_getc()) >= 0) {
 		if (c == 0x14) {
-			status = 1;
+			status_wanted = 1;
 			continue;
 		}
+		if (input_command(c))
+			continue;
 		match = (c == magic[match]) ? match + 1 : (c == magic[0]);
 		if (match == sizeof(magic) - 1) {
 			usbser_shutdown(200000);
@@ -178,6 +233,34 @@ pe_arm_console_tick(void)
 		if (input_head - input_tail < sizeof(input))
 			input[input_head++ % sizeof(input)] = (uint8_t)c;
 	}
+}
+
+int
+cngetc(void)
+{
+	uint32_t s = irq_off();
+	int c = -1;
+
+	take_input();
+	if (input_head != input_tail)
+		c = input[input_tail++ % sizeof(input)];
+	irq_restore(s);
+	return c;
+}
+
+/*
+ * Keep the USB console alive and read what came in; returns 1 for a Ctrl-T,
+ * which asks for a report on all threads. Runs in the timer interrupt.
+ */
+int
+pe_arm_console_tick(void)
+{
+	int status;
+
+	usbser_poll();
+	take_input();
+	status = status_wanted;
+	status_wanted = 0;
 	return status;
 }
 
