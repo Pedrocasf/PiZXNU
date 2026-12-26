@@ -48,6 +48,15 @@ void usbser_shutdown(uint32_t drain_timeout_us);
 enum usbser_state usbser_state(void);
 /* Bytes queued but not yet taken by the host. */
 uint32_t usbser_pending(void);
+/* How many bytes can be queued. */
+uint32_t usbser_room(void);
+/* Queue len bytes, all or none: returns 1, or 0 if there is no room. */
+int usbser_write(const uint8_t *buf, uint32_t len);
+/*
+ * Have the controller raise its interrupt when usbser_poll() has something to
+ * do. The caller enables it in the interrupt controller, and polls in it.
+ */
+void usbser_enable_interrupts(void);
 
 /* For PiBoot's USB diagnostics (boot/piboot/usbdiag.c). */
 #define USBSER_GOTGCTL_BSESVLD	(1u << 19)	/* the core senses VBUS */

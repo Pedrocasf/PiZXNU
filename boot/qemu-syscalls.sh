@@ -4,23 +4,25 @@
 # fork, exec, and faults in user programs.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-log="$root/build/serial-syscalls.log"
+raw="$root/build/serial-syscalls.raw"
+log="$root/build/serial-syscalls.log"	# without what the network sent
 tmp="$(mktemp -d /tmp/pzmon.XXXXXX)"	# short, as a socket's path must be
-rm -f "$log"
+rm -f "$log" "$raw"
 "$root/tools/prefix/bin/qemu-system-arm" -M raspi0 \
     -kernel "$root/build/kernel.full.img" -initrd "$root/build/ramdisk.sys.img" \
     -append "debug=0x8 serial=3" -serial chardev:console \
-    -chardev "socket,id=console,path=$tmp/serial,server=on,wait=off,logfile=$log" \
+    -chardev "socket,id=console,path=$tmp/serial,server=on,wait=off,logfile=$raw" \
     -display none -monitor "unix:$tmp/monitor,server=on,wait=off" 2>/dev/null &
 qemu=$!
 input=
 trap 'kill $qemu $input 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
 for _ in $(seq $((${QEMU_TIMEOUT:-30} * 2))); do
     sleep 0.5
+    [ ! -f "$raw" ] || python3 -B "$root/tools/pi_net.py" < "$raw" > "$log"
     if [ -z "${tapped:-}" ] && grep -aq "waiting for a tap" "$log" 2>/dev/null; then
         tapped=1
         python3 "$root/tools/piload.py" --port "unix:$tmp/serial" --attach \
-            --input "0:tap 80 120" < /dev/null > /dev/null 2>&1 &
+            --input "0:tap 80 120" --net --net-echo < /dev/null > /dev/null 2>&1 &
         input=$!
     fi
     grep -aqE "syscall self-test: (ok|FAILED [0-9]+ of)|panic\(" "$log" 2>/dev/null && break
@@ -35,6 +37,11 @@ if grep -aqF "syscall self-test: tap received" "$log"; then
     echo "ok    [syscalls] a tap sent over the console arrives"
 else
     echo "FAIL  [syscalls] a tap sent over the console"; exit 1
+fi
+if grep -aq "syscall self-test: network [0-9]* KB/s" "$log"; then
+    echo "ok    [syscalls] 512 KB go to the PC and back over the network"
+else
+    echo "FAIL  [syscalls] the network"; exit 1
 fi
 # QEMU has no HDMI sound, but the driver tells what it would have played.
 if grep -aqE "IOAudio2Device: played [89][0-9]{4} frames, loudest [78][0-9]{3}, late 0 times" "$log"; then

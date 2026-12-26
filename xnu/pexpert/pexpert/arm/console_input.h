@@ -7,7 +7,8 @@
  *   k UUUU D		the button with HID consumer usage U is down (1) or up (0)
  *   c SSSSSSSS		it is S seconds since 1970, UTC
  * without the spaces. X and Y run from 0 to ffff over the screen. A command
- * fits the UART's 16-byte FIFO, which is read 100 times a second.
+ * fits the UART's 16-byte FIFO. pexpert/arm/console_net.h has two more, for
+ * the network.
  *
  * Distributed under the Apple Public Source License 2.0, like the rest of xnu.
  */

@@ -27,7 +27,10 @@
 #define PL011_FBRD		0x28
 #define PL011_LCRH		0x2C
 #define PL011_CR		0x30
+#define PL011_IMSC		0x38
 #define PL011_ICR		0x44
+#define PL011_INT_RX		(1u << 4)
+#define PL011_INT_RT		(1u << 6)	/* waiting, but fewer than its level */
 #define PL011_FR_TXFF		(1u << 5)
 #define PL011_FR_RXFE		(1u << 4)
 #define PL011_FR_BUSY		(1u << 3)
@@ -107,7 +110,7 @@
 #define BCM2835_IRQ_SYSTIMER1		(1u << 1)
 #define BCM2835_IRQ_SYSTIMER2		(1u << 2)
 #define BCM2835_IRQ_SYSTIMER3		(1u << 3)
-#define BCM2835_IRQ_UART0		(1u << 25)	/* GPU IRQ 57 */
 #define BCM2835_IRQ_USB			(1u << 9)	/* GPU IRQ 9 */
+#define BCM2835_IRQ2_UART0		(1u << 25)	/* GPU IRQ 57, in PENDING2 */
 
 #endif /* _PEXPERT_ARM_BCM2835_H_ */

@@ -9,5 +9,6 @@ iokit/Drivers/graphics/drvBCM2835Display/BCM2835Display.cpp	optional iokitcpp
 iokit/Drivers/hid/drvPiConsoleHID/PiConsoleHID.cpp		optional iokitcpp
 iokit/Drivers/misc/drvPiKeyStore/AppleKeyStore.cpp		optional iokitcpp
 iokit/Drivers/misc/drvPiPowerSource/PiPowerSource.cpp	optional iokitcpp
+iokit/Drivers/network/drvPiNetwork/PiNetwork.cpp	optional iokitcpp
 iokit/Drivers/audio/drvBCM2835Audio/HDMIAudio.cpp		optional iokitcpp
 iokit/Drivers/audio/drvBCM2835Audio/BCM2835Audio.cpp		optional iokitcpp

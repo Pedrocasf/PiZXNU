@@ -23,6 +23,7 @@
 #define TICK_US		10000		/* 100 times a second */
 
 extern int	pe_arm_console_tick(void);
+extern void	pe_arm_console_start_interrupts(void);
 extern void	cnputc(char c);
 extern int	proc_pid(void *p);
 extern char	*proc_name_address(void *p);
@@ -102,7 +103,9 @@ void
 arm_console_tick_start(void)
 {
 	arm_systimer_write_compare(3, (uint32_t)arm_systimer_now() + TICK_US);
-	arm_irq_enable1(BCM2835_IRQ_SYSTIMER3);
+	pe_arm_console_start_interrupts();
+	arm_irq_enable1(BCM2835_IRQ_SYSTIMER3 | BCM2835_IRQ_USB);
+	arm_irq_enable2(BCM2835_IRQ2_UART0);
 }
 
 void

@@ -284,6 +284,7 @@ sleh_abort(arm_saved_state_t *state, int type)
 }
 
 extern void	arm_console_tick_intr(arm_saved_state_t *state);
+extern void	pe_arm_console_intr(void);
 
 void
 sleh_irq(arm_saved_state_t *state)
@@ -298,6 +299,9 @@ sleh_irq(arm_saved_state_t *state)
 		rtclock_intr();
 	if (pending & BCM2835_IRQ_SYSTIMER3)
 		arm_console_tick_intr(state);
+	if ((pending & BCM2835_IRQ_USB) ||
+	    (arm_irq_pending2() & BCM2835_IRQ2_UART0))
+		pe_arm_console_intr();
 
 	cpu->cpu_interrupt_level--;
 

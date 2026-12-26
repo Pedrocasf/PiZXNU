@@ -7,7 +7,8 @@
 # made for a real Pi, with the kernel's image as it is in the card's files.
 # IOS_INPUT="60:home;62:tap 160 240" presses buttons and touches the screen;
 # see tools/pi_input.py. IOS_OUT=<directory> puts the log and the pictures
-# there, for several at once.
+# there, for several at once. IOS_NET=1 shares this computer's network with
+# iOS; what it connects to goes to net.log.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 main="$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")"
@@ -31,10 +32,12 @@ monitor="none"
 # A socket's path must be short, so not in build/.
 tmp="$(mktemp -d /tmp/pzmon.XXXXXX)"
 trap 'rm -rf "${tmp:?}"' EXIT
-if [ -n "${IOS_INPUT:-}" ]; then
-    python3 "$root/tools/pi_input.py" "$IOS_INPUT" > /dev/null	# is it valid?
+if [ -n "${IOS_INPUT:-}" ] || [ "${IOS_NET:-0}" = 1 ]; then
+    [ -z "${IOS_INPUT:-}" ] || python3 "$root/tools/pi_input.py" "$IOS_INPUT" > /dev/null	# is it valid?
+    net=()
+    [ "${IOS_NET:-0}" != 1 ] || net=(--net --net-log)
     python3 "$root/tools/piload.py" --port "unix:$tmp/serial" --attach \
-        --input "$IOS_INPUT" < /dev/null > /dev/null 2>&1 &
+        --input "${IOS_INPUT:-}" ${net[@]+"${net[@]}"} < /dev/null > /dev/null 2> "$out/net.log" &
     trap 'kill %1 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
 fi
 if [ -n "${IOS_SCREEN:-}" ]; then
@@ -48,4 +51,4 @@ timeout "${QEMU_TIMEOUT:-25}" "$root/tools/prefix/bin/qemu-system-arm" -M raspi0
     -chardev "socket,id=console,path=$tmp/serial,server=on,wait=off,logfile=$log" \
     -serial chardev:console \
     -display none -monitor "$monitor" ${QEMU_ARGS:-} 2>/dev/null || true
-tr -d '\r' < "$log" | sed -n '/BSD root/,$p'
+python3 -B "$root/tools/pi_net.py" < "$log" | tr -d '\r' | sed -n '/BSD root/,$p'
