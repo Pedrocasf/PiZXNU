@@ -138,6 +138,11 @@ what was sent, after volume and mute, of at most 32767; 0 means silence. `HDMI s
 at the start; if the packets are 0, the firmware found no sound on the screen,
 and `hdmi_drive=2` in `config.txt` may turn it on.
 
+Type in the touch window to type on the Pi, whatever the PC's keyboard layout.
+Accents work, the arrows move the cursor, and Ctrl with a letter is Command
+(Ctrl-A, C, X, V). iOS hides its own keyboard from the first key on, and shows
+it again when the window closes.
+
 `--net` shares the PC's network with the Pi, for as long as piload runs:
 
 ```sh

@@ -5,6 +5,8 @@
  *   t XXXX YYYY	the finger is on the screen, there
  *   u XXXX YYYY	and has been lifted, there
  *   k UUUU D		the button with HID consumer usage U is down (1) or up (0)
+ *   h UUUU D		the same for a key of a keyboard (HID keyboard usage);
+ *			h 0000 0 unplugs the keyboard
  *   c SSSSSSSS		it is S seconds since 1970, UTC
  * without the spaces. X and Y run from 0 to ffff over the screen. A command
  * fits the UART's 16-byte FIFO. pexpert/arm/console_net.h has two more, for
@@ -22,11 +24,12 @@
 #define PE_ARM_INPUT_TOUCH	1
 #define PE_ARM_INPUT_KEY	2
 #define PE_ARM_INPUT_CLOCK	3
+#define PE_ARM_INPUT_KEYBOARD	4
 
 typedef struct pe_arm_input {
 	uint8_t		kind;
 	uint8_t		down;
-	uint16_t	usage;		/* of a key */
+	uint16_t	usage;		/* of a button or key */
 	uint32_t	x, y;		/* of a touch: 16.16 fixed point, 0 to 1 */
 	uint32_t	seconds;	/* of the clock */
 } pe_arm_input_t;

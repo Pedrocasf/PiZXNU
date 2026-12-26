@@ -287,8 +287,8 @@ input_command(struct source *from, int c)
 	if (from->kind == 0)
 		return 0;
 	if (from->kind == 1) {
-		from->kind = (c == 't' || c == 'u' || c == 'k' || c == 'c' ||
-		    c == 'l' || c == 'n') ? (uint8_t)c : 0;
+		from->kind = (c == 't' || c == 'u' || c == 'k' || c == 'h' ||
+		    c == 'c' || c == 'l' || c == 'n') ? (uint8_t)c : 0;
 		from->digits = 0;
 		from->value = 0;
 		from->frame_got = 0;
@@ -303,15 +303,16 @@ input_command(struct source *from, int c)
 		return 0;
 	}
 	from->value = from->value << 4 | (uint32_t)c;
-	if (++from->digits < (from->kind == 'k' ? 5 : 8))
+	if (++from->digits < (from->kind == 'k' || from->kind == 'h' ? 5 : 8))
 		return 1;
 	in.x = in.y = in.seconds = in.usage = in.down = 0;
 	if (from->kind == 'l') {
 		from->kind = 0;
 		net_link(from->value != 0, (int)(from - sources));
 		return 1;
-	} else if (from->kind == 'k') {
-		in.kind = PE_ARM_INPUT_KEY;
+	} else if (from->kind == 'k' || from->kind == 'h') {
+		in.kind = from->kind == 'k' ? PE_ARM_INPUT_KEY :
+		    PE_ARM_INPUT_KEYBOARD;
 		in.down = (from->value & 0xf) != 0;
 		in.usage = (uint16_t)(from->value >> 4);
 	} else if (from->kind == 'c') {

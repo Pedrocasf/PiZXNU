@@ -7,7 +7,7 @@
 # --status (Windows/WSL) asks the kernel for a report on all threads so long
 # after sending; Ctrl-T does the same by hand.
 # --touch (Windows/WSL) opens a window that stands for the iPod's screen: the
-# mouse is a finger, and there are buttons. --input "SECONDS:ACTION;..." does
+# mouse is a finger, there are buttons, and what is typed there reaches iOS. --input "SECONDS:ACTION;..." does
 # it by script, as in "60:home;62:swipe 60 420 280 420" (tools/pi_input.py).
 # --net shares this computer's network with the Pi (tools/pi_net.py); with
 # --net-log it also says what the Pi connects to.

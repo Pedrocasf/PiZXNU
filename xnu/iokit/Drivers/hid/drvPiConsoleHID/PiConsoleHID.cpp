@@ -1,5 +1,5 @@
 /*
- * PiZXNU: touches and buttons for iOS, sent by a PC over the console.
+ * PiZXNU: touches, buttons and keys for iOS, sent by a PC over the console.
  *
  * iOS reads its input devices through services with the property
  * HIDServiceSupport. A plug-in of Apple's IOHIDFamily opens each of them, maps
@@ -7,7 +7,9 @@
  * its children. The layouts are those iOS 4.2.1 reads; IOHIDFamily's published
  * sources describe a slightly later version.
  *
- * Two such services are made here, a touch panel and a set of buttons. The PC
+ * Two such services are made here, a touch panel and a set of buttons, and a
+ * third, a keyboard, when the PC sends its first key: iOS hides the keyboard on
+ * the screen while there is a real one. The PC
  * also sends the time, as the board has no clock of its own.
  * pexpert's console code picks the commands out of what the PC types
  * (pexpert/arm/pe_serial.c); a real touch panel would only have to call
@@ -26,9 +28,12 @@
 #include <pexpert/arm/console_input.h>
 
 #define QUEUE_BYTES		8192
-#define EVENTS_WAITING		64u	/* a power of 2 */
+#define EVENTS_WAITING		256u	/* a power of 2 */
 
 /* HID usage pages and usages. */
+#define PAGE_DESKTOP		0x01u
+#define USAGE_KEYBOARD		0x06u
+#define PAGE_KEYBOARD		0x07u
 #define PAGE_CONSUMER		0x0cu
 #define USAGE_CONSUMER_CONTROL	0x01u
 #define PAGE_DIGITIZER		0x0du
@@ -104,6 +109,7 @@ public:
 
 	void			attach_queue(class PiHIDUserClient *client);
 	void			detach_queue(class PiHIDUserClient *client);
+	bool			in_use(void);
 	void			key(uint32_t page, uint32_t usage, bool down);
 	void			touch(uint32_t x, uint32_t y, bool down,
 				    uint32_t changed);
@@ -139,6 +145,8 @@ public:
 				    IOExternalMethodDispatch *dispatch,
 				    OSObject *target, void *reference);
 
+	bool			listening(void) { return fPort != MACH_PORT_NULL; }
+
 	PiHIDUserClient		*next;		/* under the service's lock */
 	IODataQueue		*queue;
 
@@ -147,7 +155,7 @@ private:
 	mach_port_t		fPort;
 };
 
-/* Takes the commands from the console and hands them to the two devices. */
+/* Takes the commands from the console and hands them to the devices. */
 class PiConsoleHID : public IOService {
 	OSDeclareDefaultStructors(PiConsoleHID)
 
@@ -155,7 +163,7 @@ public:
 	virtual bool		start(IOService *provider);
 
 private:
-	IOHIDEventService		*fTouch, *fButtons;
+	IOHIDEventService		*fTouch, *fButtons, *fKeyboard;
 	IOLock			*fLock;		/* one deliver() at a time */
 	thread_call_t		fCall;
 	pe_arm_input_t		fWaiting[EVENTS_WAITING];
@@ -166,6 +174,7 @@ private:
 	static void		deliver(thread_call_param_t self,
 				    thread_call_param_t);
 	void			handle(const pe_arm_input_t *in);
+	void			keyboard(uint32_t usage, bool down);
 };
 
 OSDefineMetaClassAndStructors(IOHIDEventService, IOService)
@@ -312,6 +321,20 @@ IOHIDEventService::detach_queue(PiHIDUserClient *client)
 		}
 	}
 	IOLockUnlock(fLock);
+}
+
+/* Whether someone waits for events. */
+bool
+IOHIDEventService::in_use(void)
+{
+	PiHIDUserClient *client;
+	bool found = false;
+
+	IOLockLock(fLock);
+	for (client = fClients; client != NULL; client = client->next)
+		found = found || client->listening();
+	IOLockUnlock(fLock);
+	return found;
 }
 
 /* Fills in the entry's header and gives a copy to every client. */
@@ -574,6 +597,33 @@ set_clock(uint32_t seconds)
 }
 
 void
+PiConsoleHID::keyboard(uint32_t usage, bool down)
+{
+	int tries;
+
+	if (usage == 0) {
+		if (fKeyboard != NULL) {
+			fKeyboard->terminate();
+			fKeyboard->release();
+			fKeyboard = NULL;
+			IOLog("PiConsoleHID: Keyboard unplugged\n");
+		}
+		return;
+	}
+	if (fKeyboard == NULL) {
+		fKeyboard = IOHIDEventService::make(this, "Keyboard",
+		    PAGE_DESKTOP, USAGE_KEYBOARD);
+		if (fKeyboard == NULL)
+			return;
+		/* Let iOS find it, or it misses the first keys. */
+		for (tries = 0; tries < 40 && !fKeyboard->in_use(); tries++)
+			IOSleep(50);
+		IOSleep(200);
+	}
+	fKeyboard->key(PAGE_KEYBOARD, usage, down);
+}
+
+void
 PiConsoleHID::handle(const pe_arm_input_t *in)
 {
 	uint32_t changed = CHANGED_POSITION;
@@ -581,6 +631,9 @@ PiConsoleHID::handle(const pe_arm_input_t *in)
 	switch (in->kind) {
 	case PE_ARM_INPUT_KEY:
 		fButtons->key(PAGE_CONSUMER, in->usage, in->down);
+		break;
+	case PE_ARM_INPUT_KEYBOARD:
+		keyboard(in->usage, in->down);
 		break;
 	case PE_ARM_INPUT_TOUCH:
 		if (in->down != fDown)

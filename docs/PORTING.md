@@ -820,6 +820,11 @@ when phase 5 starts.
    - SpringBoard looks for a touch panel with usage page 13, usage 12, and
      wants a "hand" event with a "finger" event inside, positions from 0 to 1.
      Home and Power are the keys 0x40 and 0x30 of the consumer page.
+   - Keys typed on the PC arrive as a third service, a keyboard (usage page 1,
+     usage 6; keys are of page 7). It exists from the first key until
+     the touch window closes, as iOS hides its own keyboard meanwhile. iOS
+     takes it for a US keyboard, so the PC sends the keys that make the typed
+     character there; accents are Option and a letter.
    - A real iPod's touch panel driver sends raw frames that Apple's
      MultitouchHID plug-in turns into such events. We leave that out.
    iOS's other drivers need
