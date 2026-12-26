@@ -24,6 +24,8 @@
 #                      OpenGLES.framework, with our engine in a ramdisk
 #   make ios-gl-image  build/kernel.iosgl.img: kernel.img for a card, as
 #                      sdcard-ios makes it, with the OpenGL ES engine
+#   make app-image APP=<some.app>  build/kernel.app.img: iOS with an app in
+#                      place of YouTube, from a ramdisk
 #   make cube-image    build/kernel.cube.img: all of iOS with that engine, and an
 #                      app that turns a cube behind the YouTube icon
 #   make systest-image  build/kernel.sys.img: the same test for a real Pi
@@ -92,7 +94,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image app-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -299,6 +301,22 @@ $(BUILD)/piboot_gles.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) 
 
 $(BUILD)/kernel.iosgl.img: $(BUILD)/piboot_gles.elf
 	llvm-objcopy -O binary $< $@
+
+# iOS from the card with one app from a directory, at most 50 MB, in place of
+# YouTube: make app-image APP=<some.app>. The app follows the image, which
+# tools/piload sends as one.
+$(BUILD)/piboot/main_app.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_APPENDED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/Applications/YouTube.app"' -c $< -o $@
+
+$(BUILD)/piboot_app.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_app.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+app-image: full
+	$(MAKE) $(BUILD)/piboot_app.elf
+	python3 tools/make-hfs-ramdisk.py --folder "$(APP)" --output $(BUILD)/ramdisk.app.img
+	llvm-objcopy -O binary $(BUILD)/piboot_app.elf $(BUILD)/piboot_app.bin
+	python3 tools/append-ramdisk.py $(BUILD)/piboot_app.elf $(BUILD)/piboot_app.bin $(BUILD)/ramdisk.app.img $(BUILD)/kernel.app.img
 
 # All of iOS from the card, with our engine and, in place of YouTube, which has
 # nothing to connect to any more, an app that draws: user/gles/cube.

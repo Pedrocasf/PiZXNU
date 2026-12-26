@@ -520,10 +520,36 @@ def folder_image(volume_name, directory):
             next_id += 1
             counts[0] += 1
     records.sort(key=lambda r: r[0])
+    leaves, used = [[]], BLOCK_SIZE
+    for key, record in records:
+        used += len(record) + 3
+        if used > BLOCK_SIZE - 64:
+            leaves.append([])
+            used = len(record) + 3
+        leaves[-1].append(record)
+    leaves = leaves[1:]
+    count = len(leaves)                     # leaves are nodes 1 to count
+    nodes = []
+    for n, leaf in enumerate(leaves, 1):
+        node = bytearray(build_leaf_node(BLOCK_SIZE, leaf))
+        struct.pack_into(">II", node, 0, n + 1 if n < count else 0, n - 1)
+        nodes.append(bytes(node))
+    if count > 1:
+        keys = [leaf[0][:2 + struct.unpack(">H", leaf[0][:2])[0]]
+                for leaf in leaves]
+        index = bytearray(build_leaf_node(
+            BLOCK_SIZE, [k + struct.pack(">I", n)
+                         for n, k in enumerate(keys, 1)]))
+        struct.pack_into(">bB", index, 8, 0, 2)
+        nodes.append(bytes(index))
     catalog = build_header_node(
-        BLOCK_SIZE, 1, 1, len(records), 1, 1, KHFSPLUS_CATALOG_KEY_MAX, 2, 0,
-        0, KHFSCASE_FOLDING, KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK)
-    catalog += build_leaf_node(BLOCK_SIZE, [r[1] for r in records])
+        BLOCK_SIZE, 1 if count == 1 else 2, len(nodes), len(records), 1, count,
+        KHFSPLUS_CATALOG_KEY_MAX, len(nodes) + 1, 0, 0, KHFSCASE_FOLDING,
+        KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK) + b"".join(nodes)
+    if len(nodes) + 1 > 200 * 8:
+        raise ValueError("too many files")
+    catalog_start, catalog_blocks = first, len(nodes) + 1
+    first += catalog_blocks
 
     total = max(first + 1, 128)
     if total > BLOCK_SIZE * 8:
@@ -535,9 +561,11 @@ def folder_image(volume_name, directory):
     struct.pack_into(">II", vh, 32, *counts)
     be32(vh, 52, first)
     be32(vh, 64, next_id)
+    write_fork(vh, 272, len(catalog), BLOCK_SIZE, catalog_blocks,
+               [(catalog_start, catalog_blocks)])
     image = bytearray(total * BLOCK_SIZE)
     for at, data in [(EXTENTS_START, build_extents_btree()),
-                     (CATALOG_START, catalog),
+                     (catalog_start, catalog),
                      (ALLOCATION_START, bitmap)] + contents:
         image[at * BLOCK_SIZE:at * BLOCK_SIZE + len(data)] = data
     image[1024:1536] = image[-1024:-512] = vh

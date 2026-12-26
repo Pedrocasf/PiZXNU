@@ -963,6 +963,11 @@ when phase 5 starts.
      and app are not written to the card. On a Pi Zero the app turned a cube
      in a `CAEAGLLayer` under a label of UIKit's, at 38 pictures a second,
      and at 24 with the screen shown on the PC.
+   - `make app-image APP=<some.app>` starts iOS from the card with that app, an
+     unpacked and unencrypted one for ARMv6, in place of YouTube. It can have
+     50 MB: the ramdisk follows PiBoot's image instead of being in it, which
+     must end below 16 MB. A game from the App Store of 48 MB, which draws
+     without OpenGL ES, started this way and began a new game on a Pi Zero.
    - Missing in the engine: PVRTC textures (V3D has only ETC1, so they would
      have to be unpacked), Apple's multisampling and fences, and textures
      over an IOSurface. No app but our own has been tried.
