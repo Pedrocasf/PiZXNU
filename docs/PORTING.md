@@ -730,7 +730,9 @@ when phase 5 starts.
    - Sound goes out over HDMI (`drvBCM2835Audio`). `HDMIAudio.cpp` packs
      44.1 kHz stereo into S/PDIF words, which DMA channel 5 feeds to the HDMI
      block; it uses the mode the firmware set, so the screen must take HDMI
-     sound. `BCM2835Audio.cpp` is the `IOAudio2Device` service CoreAudio
+     sound. The stream never stops, and carries silence between sounds: a
+     screen may be mute for the first second or so of one, and lose a click.
+     `BCM2835Audio.cpp` is the `IOAudio2Device` service CoreAudio
      looks for, with a ring and a clock page that programs map. Where there
      is no such hardware (QEMU), it keeps time and plays to nobody. When the
      last program stops, it logs how much it played, how loud the loudest

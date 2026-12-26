@@ -5,6 +5,9 @@
  * a DMA channel fills. The DMA goes around a ring of pages for ever, and its
  * source address tells what is being played; there are no interrupts.
  *
+ * It never stops: a screen may stay silent for its first second or so of
+ * sound, and would swallow a click. Between sounds the ring holds silence.
+ *
  * The firmware sets up the picture. Whether the screen takes sound is its
  * decision too: only then does it turn on the packets that carry it.
  *
@@ -96,8 +99,13 @@ static uint32_t	page_bus[RING_PAGES], blocks_bus;
 static bool	present, running;
 static uint64_t	started;		/* absolute time */
 static uint64_t	position;
+static uint32_t	first_slot;		/* where in the ring position 0 is */
 static uint32_t	last_us;
 
+/*
+ * Also needed between reads of two different hardware blocks: without it the
+ * BCM2835 may answer them in the wrong order, each with the other's value.
+ */
 static void
 barrier(void)
 {
@@ -152,6 +160,82 @@ audio_packet(bool on)
 	return false;
 }
 
+/*
+ * One S/PDIF word: the sample in bits 12 to 27, a bit of the status block,
+ * and even parity. The first frame of a block is marked.
+ */
+static uint32_t
+spdif_word(int16_t sample, uint32_t frame)
+{
+	/* A consumer's PCM, to be copied freely; 44.1 kHz; 16 bits. */
+	static const uint8_t status[5] = { 0x04, 0, 0, 0, 0x02 };
+	uint32_t w = (uint32_t)(uint16_t)sample << 12, p;
+
+	if (frame < 40 && (status[frame / 8] >> (frame % 8) & 1))
+		w |= 1u << 30;
+	p = w ^ w >> 16;
+	p ^= p >> 8;
+	p ^= p >> 4;
+	w |= (0x6996u >> (p & 15) & 1) << 31;
+	return frame == 0 ? w | 0xF : w;
+}
+
+/* Fill the ring with silence. */
+static void
+silence(void)
+{
+	uint32_t f;
+
+	for (f = 0; f < 2 * RING_FRAMES; f++)
+		ring[f] = spdif_word(0, f / 2 % BLOCK_FRAMES);
+	arm_dcache_clean_range((uint32_t)ring, RING_PAGES * PAGE_SIZE);
+	barrier();
+}
+
+/* Send the ring to the screen, over and over. */
+static void
+stream(void)
+{
+	barrier();
+	DMA_ENABLE |= 1u << DMA_CHANNEL;
+	DMA(DMA_CS) = CS_RESET;
+	while (DMA(DMA_CS) & CS_RESET)
+		;
+	DMA(DMA_CS) = CS_END_INT;
+	DMA(DMA_BLOCK) = blocks_bus;
+	barrier();
+	MAI_CTL = MAI_CTL_FLUSH | MAI_CTL_ERRORS;
+	barrier();
+	DMA(DMA_CS) = CS_WAIT_WRITES | CS_PRIORITY | CS_ACTIVE;
+	barrier();
+	HDMI_PHY_CTL0 &= ~PHY_RNG_OFF;
+	MAI_CTL = MAI_CTL_STEREO | MAI_CTL_WHOLE | MAI_CTL_ENABLE;
+	barrier();
+}
+
+/* The frame of the ring being played, unless the DMA is between two pages. */
+static bool
+playing_slot(uint32_t *slot)
+{
+	uint32_t block, source, i;
+
+	/*
+	 * The page comes from the block being worked on: at a page's end the
+	 * source address may be that of another page's start.
+	 */
+	barrier();
+	do {
+		block = DMA(DMA_BLOCK);
+		source = DMA(DMA_SOURCE);
+	} while (block != DMA(DMA_BLOCK));
+	barrier();
+	i = (block - blocks_bus) / sizeof(DMABlock);
+	if (i >= RING_PAGES || source - page_bus[i] > PAGE_SIZE)
+		return false;
+	*slot = (i * PAGE_FRAMES + (source - page_bus[i]) / 8) % RING_FRAMES;
+	return true;
+}
+
 bool
 hdmi_audio_init(void)
 {
@@ -164,6 +248,7 @@ hdmi_audio_init(void)
 		IOLog("HDMI sound: no such hardware, silent\n");
 		return false;
 	}
+	barrier();
 	hsm = (uint32_t)(((uint64_t)PLLD_HZ << 8) / div);
 	mult = PLLH_CTRL & 0x3FF;
 	frac = PLLH_FRAC & 0xFFFFF;
@@ -224,28 +309,10 @@ hdmi_audio_init(void)
 	barrier();
 	if (!audio_packet(true))
 		IOLog("HDMI sound: no sound packets are sent\n");
+	silence();
+	stream();
 	present = true;
 	return true;
-}
-
-/*
- * One S/PDIF word: the sample in bits 12 to 27, a bit of the status block,
- * and even parity. The first frame of a block is marked.
- */
-static uint32_t
-spdif_word(int16_t sample, uint32_t frame)
-{
-	/* A consumer's PCM, to be copied freely; 44.1 kHz; 16 bits. */
-	static const uint8_t status[5] = { 0x04, 0, 0, 0, 0x02 };
-	uint32_t w = (uint32_t)(uint16_t)sample << 12, p;
-
-	if (frame < 40 && (status[frame / 8] >> (frame % 8) & 1))
-		w |= 1u << 30;
-	p = w ^ w >> 16;
-	p ^= p >> 8;
-	p ^= p >> 4;
-	w |= (0x6996u >> (p & 15) & 1) << 31;
-	return frame == 0 ? w | 0xF : w;
 }
 
 void
@@ -254,7 +321,7 @@ hdmi_audio_write(uint64_t at, const int16_t *samples, uint32_t frames)
 	if (!present)
 		return;
 	while (frames > 0) {
-		uint32_t slot = (uint32_t)(at % RING_FRAMES);
+		uint32_t slot = (uint32_t)((first_slot + at) % RING_FRAMES);
 		uint32_t n = MIN(frames, RING_FRAMES - slot), i;
 		uint32_t *to = ring + 2 * slot, f = slot % BLOCK_FRAMES;
 
@@ -281,28 +348,16 @@ hdmi_audio_room(void)
 bool
 hdmi_audio_start(void)
 {
-	uint32_t f;
+	uint32_t slot, tries;
 
 	if (running)
 		return true;
 	position = 0;
 	if (present) {
-		for (f = 0; f < 2 * RING_FRAMES; f++)
-			ring[f] = spdif_word(0, f / 2 % BLOCK_FRAMES);
-		arm_dcache_clean_range((uint32_t)ring, RING_PAGES * PAGE_SIZE);
-		barrier();
-		DMA_ENABLE |= 1u << DMA_CHANNEL;
-		DMA(DMA_CS) = CS_RESET;
-		while (DMA(DMA_CS) & CS_RESET)
-			;
-		DMA(DMA_CS) = CS_END_INT;
-		DMA(DMA_BLOCK) = blocks_bus;
-		barrier();
-		MAI_CTL = MAI_CTL_FLUSH | MAI_CTL_ERRORS;
-		DMA(DMA_CS) = CS_WAIT_WRITES | CS_PRIORITY | CS_ACTIVE;
-		HDMI_PHY_CTL0 &= ~PHY_RNG_OFF;
-		MAI_CTL = MAI_CTL_STEREO | MAI_CTL_WHOLE | MAI_CTL_ENABLE;
-		barrier();
+		for (tries = 0; !playing_slot(&slot); tries++)
+			if (tries == 1000)
+				return false;
+		first_slot = slot;
 	}
 	started = mach_absolute_time();
 	last_us = pe_arm_now_us();
@@ -316,19 +371,14 @@ hdmi_audio_stop(void)
 	if (!running)
 		return;
 	running = false;
-	if (!present)
-		return;
-	MAI_CTL = MAI_CTL_ERRORS;
-	HDMI_PHY_CTL0 |= PHY_RNG_OFF;
-	barrier();
-	DMA(DMA_CS) = CS_RESET;
-	barrier();
+	if (present)
+		silence();
 }
 
 uint64_t
 hdmi_audio_position(void)
 {
-	uint32_t block, source, i, slot, now, moved, guess;
+	uint32_t slot, now, moved, guess;
 
 	if (!running)
 		return position;
@@ -339,22 +389,12 @@ hdmi_audio_position(void)
 		position = ns / 1000 * SOUND_RATE / 1000000;
 		return position;
 	}
-	/*
-	 * The page comes from the block being worked on: at a page's end the
-	 * source address may be that of another page's start.
-	 */
-	do {
-		block = DMA(DMA_BLOCK);
-		source = DMA(DMA_SOURCE);
-	} while (block != DMA(DMA_BLOCK));
+	if (!playing_slot(&slot))
+		return position;
 	now = pe_arm_now_us();
 	barrier();
-	i = (block - blocks_bus) / sizeof(DMABlock);
-	if (i >= RING_PAGES || source - page_bus[i] > PAGE_SIZE)
-		return position;		/* between two blocks */
-	slot = i * PAGE_FRAMES + (source - page_bus[i]) / 8;
-	moved = (slot + RING_FRAMES - (uint32_t)(position % RING_FRAMES)) %
-	    RING_FRAMES;
+	moved = (slot + RING_FRAMES -
+	    (uint32_t)((first_slot + position) % RING_FRAMES)) % RING_FRAMES;
 	/* Whole rounds since the last look, by the clock. */
 	guess = (uint32_t)((uint64_t)(now - last_us) * SOUND_RATE / 1000000);
 	if (moved > RING_FRAMES - 16 && guess < RING_FRAMES / 2)
