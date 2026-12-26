@@ -69,6 +69,7 @@ INIT_START = ALLOCATION_START + ALLOCATION_BLOCKS
 
 # Compressed files for user/systest.c, which knows the sizes and contents.
 FS_PACKED_FILE_ID = FS_FIRST_USER_CATALOG_ID + 3
+FS_PROGRAM_FILE_ID = FS_PACKED_FILE_ID  # instead of the packed ones
 KHFSPLUS_ATTR_KEY_MAX = 266
 UF_COMPRESSED = 0x20
 PACKED_BLOCK = 65536
@@ -304,14 +305,15 @@ def build_extents_btree():
     return header + bytes(BLOCK_SIZE)
 
 
-def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
+def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0,
+                        program=None, program_start=0):
     # Catalog records are sorted by (parentID, name).  The root's thread
     # record (parent 2, empty name) therefore sorts before the /dev folder
     # record (parent 2, "dev").
     root_folder = (catalog_key(FS_ROOT_PARENT_ID, volume_name) +
                    catalog_folder_record(FS_ROOT_FOLDER_ID, date,
                                          valence=(2 if init_size else 1) +
-                                         len(files)))
+                                         len(files) + bool(program)))
     root_thread = (catalog_key(FS_ROOT_FOLDER_ID, "") +
                    catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
                                          FS_ROOT_PARENT_ID, volume_name))
@@ -326,6 +328,11 @@ def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
                     packed_file_record(FS_PACKED_FILE_ID + i, date, fork,
                                        fork_start)]
         fork_start += blocks_for(len(fork))
+    if program:
+        records += [
+            catalog_key(FS_ROOT_FOLDER_ID, "program") +
+            catalog_file_record(FS_PROGRAM_FILE_ID, date, len(program),
+                                program_start, blocks_for(len(program)))]
     if init_size:
         records += [
             catalog_key(FS_ROOT_FOLDER_ID, "sbin") +
@@ -346,6 +353,11 @@ def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
         records += [catalog_key(FS_PACKED_FILE_ID + i, "") +
                     catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
                                           FS_ROOT_FOLDER_ID, name)]
+
+    if program:
+        records += [catalog_key(FS_PROGRAM_FILE_ID, "") +
+                    catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
+                                          FS_ROOT_FOLDER_ID, "program")]
 
     header = build_header_node(
         BLOCK_SIZE,
@@ -405,7 +417,7 @@ def build_volume_header(total_blocks, free_blocks, date, init_size=0,
                EXTENTS_BLOCKS, [(EXTENTS_START, EXTENTS_BLOCKS)])
     write_fork(vh, 272, CATALOG_BLOCKS * BLOCK_SIZE, BLOCK_SIZE,
                CATALOG_BLOCKS, [(CATALOG_START, CATALOG_BLOCKS)])
-    if file_count:
+    if attributes_start:
         write_fork(vh, 352, 2 * BLOCK_SIZE, BLOCK_SIZE, 2,
                    [(attributes_start, 2)])
     # Otherwise attributesFile stays all zero, as startupFile always does:
@@ -413,9 +425,11 @@ def build_volume_header(total_blocks, free_blocks, date, init_size=0,
     return bytes(vh)
 
 
-def build_image(volume_name, size_mb, init=b"", files=()):
+def build_image(volume_name, size_mb, init=b"", files=(), program=b""):
     if not volume_name or len(volume_name) > 27:
         raise ValueError("volume name must be 1-27 characters")
+    if files and program:
+        raise ValueError("packed files and a program don't go together")
     size = size_mb * 1024 * 1024
     if size < 8 * BLOCK_SIZE or size % BLOCK_SIZE:
         raise ValueError("volume size must be at least 8 blocks and a multiple of 4 KiB")
@@ -426,7 +440,9 @@ def build_image(volume_name, size_mb, init=b"", files=()):
             total_blocks - 1}
     attributes_start = INIT_START + blocks_for(len(init))
     fork_start = attributes_start + (2 if files else 0)
-    end = fork_start + sum(blocks_for(len(fork)) for _, _, fork in files)
+    program_start = fork_start + sum(blocks_for(len(fork))
+                                     for _, _, fork in files)
+    end = program_start + blocks_for(len(program))
     used |= set(range(INIT_START, end))
     if end > total_blocks - 2:
         raise ValueError("the files do not fit")
@@ -438,7 +454,9 @@ def build_image(volume_name, size_mb, init=b"", files=()):
 
     extents = build_extents_btree()
     catalog = build_catalog_btree(volume_name, date, len(init), files,
-                                  fork_start)
+                                  fork_start, program, program_start)
+    at = program_start * BLOCK_SIZE
+    image[at:at + len(program)] = program
     if files:
         tree = build_attributes_btree(files)
         at = attributes_start * BLOCK_SIZE
@@ -458,7 +476,8 @@ def build_image(volume_name, size_mb, init=b"", files=()):
           ALLOCATION_START * BLOCK_SIZE + BLOCK_SIZE] = bitmap
 
     vh = build_volume_header(total_blocks, free_blocks, date, len(init),
-                             len(files), attributes_start, end)
+                             len(files) + bool(program),
+                             attributes_start if files else 0, end)
     image[1024:1024 + 512] = vh
     image[size - 1024:size - 512] = vh
     return bytes(image)
@@ -473,6 +492,7 @@ def main():
     ap.add_argument("--volume-name", default="PiZXNU",
                     help="HFS+ volume name (default: PiZXNU)")
     ap.add_argument("--init", help="program to install as /sbin/launchd")
+    ap.add_argument("--program", help="file to install as /program")
     ap.add_argument("--packed", action="store_true",
                     help="add compressed files (/packed-a, -b and -c)")
     args = ap.parse_args()
@@ -481,8 +501,12 @@ def main():
     if args.init:
         with open(args.init, "rb") as f:
             init = f.read()
+    program = b""
+    if args.program:
+        with open(args.program, "rb") as f:
+            program = f.read()
     image = build_image(args.volume_name, args.size_mb, init,
-                        packed_files() if args.packed else ())
+                        packed_files() if args.packed else (), program)
     with open(args.output, "wb") as f:
         f.write(image)
 

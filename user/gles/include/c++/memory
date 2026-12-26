@@ -1,0 +1,20 @@
+#pragma once
+#include <new>
+namespace std {
+template <class T> class unique_ptr;
+template <class T> class unique_ptr<T[]> {
+	T *p;
+public:
+	explicit unique_ptr(T *q = nullptr) : p(q) {}
+	unique_ptr(unique_ptr &&o) : p(o.p) { o.p = nullptr; }
+	~unique_ptr() { delete[] p; }
+	T *get() const { return p; }
+	T &operator[](size_t i) const { return p[i]; }
+};
+template <class T> struct __element;
+template <class T> struct __element<T[]> { typedef T type; };
+template <class T> unique_ptr<T> make_unique(size_t n)
+{
+	return unique_ptr<T>(new typename __element<T>::type[n]());
+}
+}

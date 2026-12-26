@@ -899,15 +899,45 @@ when phase 5 starts.
         jobs, and waiting for them. V3D has no MMU and could read or
         overwrite everything, so the kernel checks each command and shader
         first.
-     2. *Engine*: Mesa's OpenGL ES, shader compiler and `vc4` driver (MIT
-        licence), built for ARMv6 iOS, on top of those calls.
+     2. *Engine* (works in a program of our own): Mesa's OpenGL ES, shader
+        compiler and `vc4` driver (MIT licence), built for ARMv6 iOS, on top
+        of those calls. See below.
      3. *Bundle*: the `gli` functions, filling the context's table with
         Mesa's functions and presenting pictures as IOSurfaces.
      4. The bundle goes onto the card with `tools/make-ios-sd.py`.
    - Not known yet: whether a surface can be drawn into directly (V3D needs
-     it contiguous) or has to be copied, how the window server without a
-     graphics chip shows such layers, and how much memory and time Mesa's
-     shader compiler takes on a Pi Zero.
+     it contiguous) or has to be copied, and how the window server without a
+     graphics chip shows such layers.
+   - **Mesa for iOS**: `tools/build-mesa.sh` fetches Mesa 20.3.5, applies
+     `user/gles/mesa.patch` and builds it. No Apple SDK is needed:
+     - `user/gles/include` has the C headers and the small part of the C++
+       library that Mesa uses. `tools/ios-sdk` makes libraries to link with
+       that contain only names; at run time iOS's own are used.
+     - `user/gles/drm` and `v3d_drm.c` take the place of Linux's `libdrm`:
+       Mesa's calls to the Linux driver become calls to `BCM2835V3D`.
+     - iOS 4 has no thread-local variables, and aligns 64-bit values to 4
+       bytes only, so atomic operations on them use a lock (`pzatomic.c`).
+     - `user/gles/pzgl.c` makes contexts without a window.
+   - `make gltest-image` makes `build/kernel.gl.img` for `tools/piload`: a
+     ramdisk whose first program (`user/iosrun.c`) mounts iOS from the card,
+     for reading only, and runs `user/gles/gltest.c` with iOS's libraries.
+     It draws with OpenGL ES 2.0 and checks the pixels. QEMU has no V3D; there
+     it ends with "no 3D unit". On a Pi Zero, all 17 checks passed, with:
+
+     | | time | memory in use after it |
+     |---|---|---|
+     | first context | 0.33 s | 3.9 MB |
+     | first shader program compiled and linked | 0.14 s | 9.4 MB |
+     | a second one, with light, texture and fog | 0.045 s | 11.0 MB |
+     | first drawing with a program (vc4 compiles then) | 0.02-0.03 s | 11.4 MB |
+     | 100 pictures of 320x480, all of it textured | 0.13 s | 11.4 MB |
+
+     The program is 8.5 MB. These are single runs, and small shaders.
+     OpenGL ES 1.1 is built in but was not tried yet.
+   - The kernel's debugging checks went through the list of free pages twice
+     for each page of a contiguous request. For V3D's 64 MB that took more
+     than 30 s of each start. Requests of over 1 MB are now checked once
+     before and once after.
    iOS's other drivers need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so

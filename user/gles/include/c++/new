@@ -1,0 +1,6 @@
+// PiZXNU: the little that Mesa needs of the C++ library.
+#pragma once
+#include <pzlibc.h>
+namespace std { struct nothrow_t {}; extern const nothrow_t nothrow; }
+inline void *operator new(size_t, void *p) noexcept { return p; }
+inline void *operator new[](size_t, void *p) noexcept { return p; }

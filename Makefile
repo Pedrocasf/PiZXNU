@@ -18,6 +18,8 @@
 #                the 3D unit (user/v3dcheck.c); needs no kernel
 #   make ios-repair-image  build/kernel.repair.img: gives the folders of an older
 #                iOS card the right owners (user/fixowners.c)
+#   make gltest-image  build/kernel.gl.img: draws with OpenGL ES 2.0 on a real Pi,
+#                      with iOS's libraries from its card
 #   make systest-image  build/kernel.sys.img: the same test for a real Pi
 #   make threadtest-image  build/kernel.threads.img: the same test for a real Pi;
 #                run it with tools/piload --piboot build/kernel.threads.img
@@ -84,7 +86,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -235,6 +237,30 @@ $(BUILD)/piboot_sys.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $
 $(BUILD)/kernel.sys.img: $(BUILD)/piboot_sys.elf
 	llvm-objcopy -O binary $< $@
 
+# A program with iOS's libraries from the card, but without the rest of iOS:
+# user/iosrun.c. build/gltest is what runs unless PROGRAM names another.
+PROGRAM ?= $(BUILD)/gltest
+$(BUILD)/gltest: tools/build-mesa.sh tools/ios-sdk $(shell find user/gles -type f)
+	tools/build-mesa.sh
+
+$(BUILD)/iosrun: user/iosrun.c
+	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
+	    -Os -Wall -Wextra -c -o $@.o $<
+	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
+
+$(BUILD)/ramdisk.gl.img: $(BUILD)/iosrun $(PROGRAM) tools/make-hfs-ramdisk.py
+	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/iosrun --program $(PROGRAM) --size-mb 11 --output $@
+
+$(BUILD)/piboot/ramdisk_blob_gl.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.gl.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.gl.img"' -c $< -o $@
+
+$(BUILD)/piboot_gl.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_gl.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.gl.img: $(BUILD)/piboot_gl.elf
+	llvm-objcopy -O binary $< $@
+
 # Repairs a card made with wrong folder owners: user/fixowners.c.
 $(BUILD)/fixowners: user/fixowners.c
 	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
@@ -256,6 +282,9 @@ $(BUILD)/kernel.repair.img: $(BUILD)/piboot_repair.elf
 
 ios-repair-image: full
 	$(MAKE) $(BUILD)/kernel.repair.img
+
+gltest-image: full $(BUILD)/gltest
+	$(MAKE) $(BUILD)/kernel.gl.img
 
 systest-image: full
 	$(MAKE) $(BUILD)/kernel.sys.img
