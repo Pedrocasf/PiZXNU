@@ -286,6 +286,18 @@ sleh_abort(arm_saved_state_t *state, int type)
 extern void	arm_console_tick_intr(arm_saved_state_t *state);
 extern void	pe_arm_console_intr(void);
 
+/* The 3D unit's driver, once it is there. */
+void		pe_arm_set_v3d_handler(void (*handler)(void *), void *arg);
+static void	(*v3d_handler)(void *);
+static void	*v3d_handler_arg;
+
+void
+pe_arm_set_v3d_handler(void (*handler)(void *), void *arg)
+{
+	v3d_handler_arg = arg;
+	v3d_handler = handler;
+}
+
 void
 sleh_irq(arm_saved_state_t *state)
 {
@@ -302,6 +314,8 @@ sleh_irq(arm_saved_state_t *state)
 	if ((pending & BCM2835_IRQ_USB) ||
 	    (arm_irq_pending2() & BCM2835_IRQ2_UART0))
 		pe_arm_console_intr();
+	if ((pending & BCM2835_IRQ_V3D) && v3d_handler != NULL)
+		v3d_handler(v3d_handler_arg);
 
 	cpu->cpu_interrupt_level--;
 

@@ -41,6 +41,9 @@
 #include <mach/boolean.h>
 #include <mach/machine.h>
 #include <mach/processor_info.h>
+#include <vm/cpm.h>
+#include <vm/vm_page.h>
+#include <vm/pmap.h>
 #include <kern/kern_types.h>
 #include <kern/processor.h>
 #include <kern/thread.h>
@@ -425,4 +428,23 @@ machine_startup(void)
 	machine_conf();
 	kernel_bootstrap();
 	/*NOTREACHED*/
+}
+
+/*
+ * Contiguous memory for good, as large as it takes. It costs no address space
+ * (unlike kmem_alloc_contig): the kernel sees all RAM at a fixed place anyway.
+ * Returns 0 if there is none.
+ */
+vm_offset_t	arm_contiguous_memory(vm_size_t size, uint32_t *physical);
+
+vm_offset_t
+arm_contiguous_memory(vm_size_t size, uint32_t *physical)
+{
+	vm_page_t pages;
+
+	if (cpm_allocate(round_page(size), &pages, 0, 0, TRUE,
+	    0) != KERN_SUCCESS)
+		return 0;
+	*physical = (uint32_t)pages->phys_page << PAGE_SHIFT;
+	return phystokv((pmap_paddr_t)*physical);
 }

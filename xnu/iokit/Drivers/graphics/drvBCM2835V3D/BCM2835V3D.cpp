@@ -8,8 +8,13 @@
  * so what it draws into must be contiguous, and nothing a program hands it
  * may be passed on unchecked.
  *
- * For now this turns the unit on and, with the boot argument v3dtest=1,
- * draws a triangle and checks it.
+ * A program gets memory and hands in jobs (v3d_user.h). A job's commands are
+ * checked while they are copied into memory the program can't reach
+ * (vc4_validate*.c, vc4_render_cl.c). A thread runs the jobs in order. If one
+ * hangs, the unit is reset, and the next has its turn.
+ *
+ * With the boot argument v3dtest=1 a triangle is drawn and checked at the
+ * start; v3ddebug=1 says why jobs are refused.
  *
  * Registers and commands: "VideoCore IV 3D Architecture Reference Guide",
  * Broadcom, 2013.
@@ -19,11 +24,26 @@
  */
 #include <IOKit/IOLib.h>
 #include <IOKit/IOService.h>
+#include <IOKit/IOLocks.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include "v3d_user.h"
+#include "vc4_drv.h"
 
 extern "C" {
 #include <pexpert/pexpert.h>
+#include <pexpert/arm/bcm2835.h>
+#include <kern/thread.h>
+#include <kern/sched_prim.h>
+extern kern_return_t	kernel_thread_start_priority(
+		    thread_continue_t continuation, void *parameter,
+		    integer_t priority, thread_t *thread);
+extern void	arm_irq_enable1(uint32_t bits);
+extern vm_offset_t	arm_contiguous_memory(vm_size_t size,
+		    uint32_t *physical);
+extern void	pe_arm_set_v3d_handler(void (*handler)(void *), void *arg);
 extern void	arm_dcache_clean_range(uint32_t va, uint32_t len);
+extern void	arm_dcache_flush_range(uint32_t va, uint32_t len);
 extern void	arm_dcache_inval_range(uint32_t va, uint32_t len);
 extern uint32_t	pe_arm_now_us(void);
 extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
@@ -32,9 +52,11 @@ extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 #define REG(offset)	(*(volatile uint32_t *)(0xF0C00000u + (offset)))
 #define V3D_IDENT0	REG(0x000)
 #define V3D_IDENT1	REG(0x004)
+#define V3D_IDENT2	REG(0x008)
 #define V3D_L2CACTL	REG(0x020)
 #define V3D_SLCACTL	REG(0x024)
 #define V3D_INTCTL	REG(0x030)
+#define V3D_INTENA	REG(0x034)
 #define V3D_INTDIS	REG(0x038)
 #define V3D_CTCS(n)	REG(0x100 + 4 * (n))	/* 0: binning, 1: rendering */
 #define V3D_CTEA(n)	REG(0x108 + 4 * (n))
@@ -42,14 +64,29 @@ extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 #define V3D_PCS		REG(0x130)
 #define V3D_BFC		REG(0x134)
 #define V3D_RFC		REG(0x138)
+#define V3D_BPOA	REG(0x308)
 #define V3D_BPOS	REG(0x30C)
 #define V3D_VPMBASE	REG(0x504)
 #define V3D_ERRSTAT	REG(0xF20)
+
+/*
+ * The unit's reset, and its bridges to the bus (0: slave, 1: master). Between
+ * two units a barrier is needed: what they answer may come in the wrong order.
+ */
+#define PM_GRAFX	(*(volatile uint32_t *)0xF010010Cu)
+#define PM_V3D_RUNS	(1u << 6)
+#define ASB_V3D(n)	(*(volatile uint32_t *)(0xF000A008u + 4 * (n)))
+#define ASB_STOP	(1u << 0)
+#define ASB_STOPPED	(1u << 1)
 
 #define IDENT_V3D	0x02443356u		/* "V3D", version 2 */
 #define L2_CLEAR	(1u << 2)
 #define SLICES_CLEAR	0x0F0F0F0Fu
 #define INT_ALL		0xFu
+#define INT_DRAWN	(1u << 0)
+#define INT_SORTED	(1u << 1)
+#define INT_NO_MEMORY	(1u << 2)
+#define PCS_NO_MEMORY	(1u << 8)
 #define CT_RESET	(1u << 15)
 #define CT_ERROR	(1u << 3)
 
@@ -60,7 +97,25 @@ extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 
 #define BUS_RAM		0x40000000u
 #define TILE		64u
-#define TIMEOUT_US	500000u
+#define TIMEOUT_US	500000u		/* for the test */
+#define HANG_MS		500u		/* without getting any further */
+
+/*
+ * All memory for the 3D unit comes from one contiguous piece, taken at the
+ * start: later there might be none left. The first part is the binner's.
+ */
+#define POOL_BYTES	(64u << 20)
+#define POOL_LEAST	(8u << 20)
+#define POOL_PAGES	(POOL_BYTES / PAGE_SIZE)
+#define BIN_BYTES	(512u << 10)	/* what a job begins with */
+#define SPILL_BYTES	(1536u << 10)	/* what it gets if that is not enough */
+#define CLIENT_HANDLES	4096u
+#define QUEUE_MAX	8u		/* jobs waiting; more must wait to join */
+#define JOB_BYTES	(4u << 20)	/* a job's commands at most */
+#define JOB_BUFFERS	4096u
+#define JOB_SHADERS	65536u
+#define SHADER_BYTES	(64u << 10)
+#define WORKER_PRIORITY	60		/* above every program's thread */
 
 /* Commands. */
 enum {
@@ -96,20 +151,117 @@ private:
 	uint8_t	*fNext;
 };
 
+class BCM2835V3D;
+
+/* Pages of the pool, known to a program by a handle. */
+class V3DBuffer : public IOGeneralMemoryDescriptor {
+	OSDeclareDefaultStructors(V3DBuffer)
+public:
+	static V3DBuffer	*create(BCM2835V3D *unit, uint32_t size);
+	virtual IOReturn	doMap(vm_map_t map, IOVirtualAddress *address,
+				    IOOptionBits options, IOByteCount offset,
+				    IOByteCount length);
+	vc4_bo			fObject;	/* what the checks see */
+	uint64_t		fLastJob;	/* under the unit's lock */
+protected:
+	virtual void		free(void);
+private:
+	BCM2835V3D		*fUnit;
+};
+
+struct V3DJob {
+	vc4_exec_info		exec;		/* first; see vc4_job_memory */
+	BCM2835V3D		*unit;
+	class V3DClient		*client;
+	drm_vc4_submit_cl	args;
+	V3DBuffer		**buffers;
+	vc4_bo			lists, rendering;	/* pages of its own */
+	uint8_t			*copy;		/* what the program sent */
+	uint32_t		copy_size;
+	uint64_t		number;
+	V3DJob			*next;
+};
+
 class BCM2835V3D : public IOService {
 	OSDeclareDefaultStructors(BCM2835V3D)
 public:
 	virtual bool	start(IOService *provider);
+	virtual IOReturn	newUserClient(task_t task, void *security_id,
+			    UInt32 type, OSDictionary *properties,
+			    IOUserClient **handler);
+
+	bool		takePages(uint32_t size, vc4_bo *object);
+	void		givePages(vc4_bo *object);
+	void		info(uint64_t *values);
+	IOReturn	submit(class V3DClient *client,
+			    const drm_vc4_submit_cl *args, uint64_t *number);
+	IOReturn	wait(uint64_t number, uint64_t microseconds);
+	uint64_t	lastJob(V3DBuffer *buffer);
+
 private:
-	bool	powerOn(void);
-	void	reset(void);
-	bool	run(uint32_t list, uint32_t start, uint32_t end);
-	bool	test(void);
-	uint32_t	fClock;
+	bool		powerOn(void);
+	void		reset(void);
+	void		restart(void);
+	bool		run(uint32_t list, uint32_t start, uint32_t end);
+	bool		test(void);
+	bool		openPool(void);
+
+	IOReturn	prepare(V3DJob *job);
+	void		discard(V3DJob *job);
+	static void	interrupt(void *self);
+	static void	worker(void *self, wait_result_t);
+	bool		pass(uint32_t list, uint32_t start, uint32_t end);
+
+	uint32_t		fClock;
+	IOLock			*fLock;
+	uint8_t			*fPoolStart;
+	uint32_t		fPoolBus, fPoolPages, fPoolFree, fPoolNext;
+	uint8_t			fUsed[POOL_PAGES / 8];
+	vc4_bo			fBinning;
+	V3DJob			*fFirst, **fLast;
+	uint32_t		fQueued;
+	uint64_t		fNumber, fDone;	/* handed out, finished */
+	volatile uint32_t	fEvents;	/* interrupts since the start */
+};
+
+class V3DClient : public IOUserClient {
+	OSDeclareDefaultStructors(V3DClient)
+public:
+	virtual bool		initWithTask(task_t task, void *security_id,
+				    UInt32 type);
+	virtual bool		start(IOService *provider);
+	virtual void		free(void);
+	virtual IOReturn	clientClose(void);
+	virtual IOReturn	clientMemoryForType(UInt32 type,
+				    IOOptionBits *options,
+				    IOMemoryDescriptor **memory);
+	virtual IOReturn	externalMethod(uint32_t selector,
+				    IOExternalMethodArguments *args,
+				    IOExternalMethodDispatch *dispatch,
+				    OSObject *target, void *reference);
+
+	V3DBuffer		*buffer(uint32_t handle);	/* retained */
+	volatile SInt32		fFailures;
+
+private:
+	uint32_t		add(V3DBuffer *buffer);
+	IOReturn		closeHandle(uint32_t handle);
+	IOReturn		createShader(user_addr_t code, uint64_t size,
+				    uint32_t *handle);
+	void			closeAll(void);
+
+	task_t			fTask;
+	BCM2835V3D		*fUnit;
+	IOLock			*fLock;
+	V3DBuffer		**fBuffers;
+	uint32_t		fSize;		/* of fBuffers */
+	bool			fClosed;
 };
 
 #define super IOService
 OSDefineMetaClassAndStructors(BCM2835V3D, IOService)
+
+int	vc4_debug;
 
 /* Also needed between two hardware blocks' registers. */
 static void
@@ -378,11 +530,572 @@ BCM2835V3D::test(void)
 #undef BUS
 }
 
+/* Memory for the checks. */
+struct AllocHeader {
+	uint32_t	size, unused;
+};
+
+void *
+vc4_alloc(void *old, size_t size)
+{
+	AllocHeader *h;
+	uint32_t kept = 0;
+
+	if (size > (16u << 20))
+		return NULL;
+	h = (AllocHeader *)IOMalloc(size + sizeof(*h));
+	if (h == NULL)
+		return NULL;
+	if (old != NULL) {
+		kept = ((AllocHeader *)old)[-1].size;
+		if (kept > size)
+			kept = size;
+		bcopy(old, h + 1, kept);
+		vc4_free(old);
+	}
+	bzero((uint8_t *)(h + 1) + kept, size - kept);
+	h->size = size;
+	return h + 1;
+}
+
+void
+vc4_free(void *p)
+{
+	AllocHeader *h = (AllocHeader *)p - 1;
+
+	if (p != NULL)
+		IOFree(h, h->size + sizeof(*h));
+}
+
+struct drm_gem_cma_object *
+vc4_job_memory(struct vc4_exec_info *exec, uint32_t size)
+{
+	V3DJob *job = (V3DJob *)exec;
+
+	return job->unit->takePages(size, &job->rendering) ?
+	    &job->rendering.base : NULL;
+}
+
+/* The pool. */
+bool
+BCM2835V3D::openPool(void)
+{
+	uint32_t size, physical;
+
+	for (size = POOL_BYTES; size >= POOL_LEAST; size /= 2) {
+		fPoolStart = (uint8_t *)arm_contiguous_memory(size, &physical);
+		if (fPoolStart != NULL)
+			break;
+	}
+	if (fPoolStart == NULL)
+		return false;
+	fPoolBus = BUS_RAM | physical;
+	fPoolPages = fPoolFree = size / PAGE_SIZE;
+	/*
+	 * The binner's memory must not cross 256 MB: the tiles' lists keep the
+	 * top four bits of their addresses.
+	 */
+	do {
+		if (!takePages(BIN_BYTES + SPILL_BYTES, &fBinning))
+			return false;
+	} while (fBinning.base.paddr >> 28 !=
+	    (fBinning.base.paddr + BIN_BYTES + SPILL_BYTES - 1) >> 28);
+	return true;
+}
+
+bool
+BCM2835V3D::takePages(uint32_t size, vc4_bo *object)
+{
+	uint32_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+	uint32_t i, looked, run = 0;
+
+	if (size == 0 || size > fPoolPages * PAGE_SIZE)
+		return false;
+	IOLockLock(fLock);
+	/* On from the last piece, once around, without crossing the end. */
+	for (i = fPoolNext, looked = 0; looked < fPoolPages + pages; looked++) {
+		if (i == fPoolPages) {
+			i = 0;
+			run = 0;
+		}
+		run = fUsed[i / 8] >> (i % 8) & 1 ? 0 : run + 1;
+		i++;
+		if (run == pages)
+			break;
+	}
+	if (run != pages) {
+		IOLockUnlock(fLock);
+		return false;
+	}
+	fPoolNext = i;
+	fPoolFree -= pages;
+	for (i -= pages, run = 0; run < pages; run++)
+		fUsed[(i + run) / 8] |= 1u << ((i + run) % 8);
+	IOLockUnlock(fLock);
+
+	object->base.base.size = pages * PAGE_SIZE;
+	object->base.paddr = fPoolBus + i * PAGE_SIZE;
+	object->base.vaddr = fPoolStart + i * PAGE_SIZE;
+	return true;
+}
+
+void
+BCM2835V3D::givePages(vc4_bo *object)
+{
+	uint32_t pages = object->base.base.size / PAGE_SIZE;
+	uint32_t i;
+
+	if (pages == 0)
+		return;
+	i = (object->base.paddr - fPoolBus) / PAGE_SIZE;
+	object->base.base.size = 0;
+	IOLockLock(fLock);
+	for (fPoolFree += pages; pages != 0; pages--, i++)
+		fUsed[i / 8] &= ~(1u << (i % 8));
+	IOLockUnlock(fLock);
+}
+
+void
+BCM2835V3D::info(uint64_t *values)
+{
+	values[0] = V3D_IDENT0;
+	values[1] = V3D_IDENT1;
+	values[2] = V3D_IDENT2;
+	barrier();
+	IOLockLock(fLock);
+	values[3] = (uint64_t)fPoolPages * PAGE_SIZE;
+	values[4] = (uint64_t)fPoolFree * PAGE_SIZE;
+	IOLockUnlock(fLock);
+}
+
+OSDefineMetaClassAndStructors(V3DBuffer, IOGeneralMemoryDescriptor)
+
+V3DBuffer *
+V3DBuffer::create(BCM2835V3D *unit, uint32_t size)
+{
+	V3DBuffer *b = new V3DBuffer;
+
+	if (b == NULL)
+		return NULL;
+	if (unit->takePages(size, &b->fObject))
+		b->fUnit = unit;
+	if (b->fUnit == NULL || !b->initWithPhysicalAddress(
+	    b->fObject.base.paddr & ~BUS_RAM, b->fObject.base.base.size,
+	    kIODirectionInOut)) {
+		b->release();
+		return NULL;
+	}
+	/* Nobody may see what was there; programs map it uncached. */
+	bzero(b->fObject.base.vaddr, b->fObject.base.base.size);
+	arm_dcache_flush_range((uint32_t)b->fObject.base.vaddr,
+	    b->fObject.base.base.size);
+	return b;
+}
+
+void
+V3DBuffer::free(void)
+{
+	BCM2835V3D *unit = fUnit;
+	vc4_bo object = fObject;
+
+	/* First what maps the pages, then the pages. */
+	IOGeneralMemoryDescriptor::free();
+	vc4_free_validated_shader(object.validated_shader);
+	if (unit != NULL)
+		unit->givePages(&object);
+}
+
+/*
+ * Never cached, whatever the program asks for (its flags replace those of
+ * clientMemoryForType): the 3D unit does not see the processor's cache.
+ */
+IOReturn
+V3DBuffer::doMap(vm_map_t map, IOVirtualAddress *address,
+    IOOptionBits options, IOByteCount offset, IOByteCount length)
+{
+	return IOGeneralMemoryDescriptor::doMap(map, address,
+	    (options & ~kIOMapCacheMask) | kIOMapWriteCombineCache, offset,
+	    length);
+}
+
+/* Everything a job holds; not under the lock. */
+void
+BCM2835V3D::discard(V3DJob *job)
+{
+	uint32_t i;
+
+	if (job->buffers != NULL) {
+		for (i = 0; i < job->args.bo_handle_count; i++) {
+			if (job->buffers[i] != NULL)
+				job->buffers[i]->release();
+		}
+		vc4_free(job->buffers);
+	}
+	vc4_free(job->exec.bo);
+	vc4_free(job->copy);
+	givePages(&job->lists);
+	givePages(&job->rendering);
+	if (job->client != NULL)
+		job->client->release();
+	vc4_free(job);
+}
+
+static uint32_t
+align16(uint32_t n)
+{
+	return (n + 15) & ~15u;
+}
+
+/* Copy a job in, check it, and write its lists. */
+IOReturn
+BCM2835V3D::prepare(V3DJob *job)
+{
+	drm_vc4_submit_cl *args = &job->args;
+	vc4_exec_info *exec = &job->exec;
+	uint32_t *handles, records, uniforms, size, i;
+	uint8_t *lists;
+
+	if ((args->flags & ~(VC4_SUBMIT_CL_USE_CLEAR_COLOR |
+	    VC4_SUBMIT_CL_FIXED_RCL_ORDER |
+	    VC4_SUBMIT_CL_RCL_ORDER_INCREASING_X |
+	    VC4_SUBMIT_CL_RCL_ORDER_INCREASING_Y)) != 0 || args->pad2 != 0 ||
+	    args->perfmonid != 0 || args->in_sync != 0 || args->out_sync != 0)
+		return kIOReturnBadArgument;
+	if (args->bin_cl_size > JOB_BYTES ||
+	    args->shader_rec_size > JOB_BYTES ||
+	    args->uniforms_size > JOB_BYTES ||
+	    args->shader_rec_count > JOB_SHADERS ||
+	    args->bo_handle_count == 0 || args->bo_handle_count > JOB_BUFFERS)
+		return kIOReturnBadArgument;
+
+	exec->args = args;
+	exec->bo_count = args->bo_handle_count;
+	exec->bo = (drm_gem_cma_object **)vc4_alloc(NULL,
+	    exec->bo_count * sizeof(exec->bo[0]));
+	job->buffers = (V3DBuffer **)vc4_alloc(NULL,
+	    exec->bo_count * sizeof(job->buffers[0]));
+	if (exec->bo == NULL || job->buffers == NULL)
+		return kIOReturnNoMemory;
+	/* The handles go where the pointers will be. */
+	handles = (uint32_t *)exec->bo;
+	if (copyin((user_addr_t)args->bo_handles, handles,
+	    exec->bo_count * sizeof(handles[0])) != 0)
+		return kIOReturnVMError;
+	for (i = 0; i < exec->bo_count; i++) {
+		job->buffers[i] = job->client->buffer(handles[i]);
+		if (job->buffers[i] == NULL)
+			return kIOReturnBadArgument;
+		exec->bo[i] = &job->buffers[i]->fObject.base;
+	}
+
+	if (args->bin_cl_size != 0) {
+		records = align16(args->bin_cl_size);
+		uniforms = records + align16(args->shader_rec_size);
+		size = uniforms + align16(args->uniforms_size);
+		job->copy = (uint8_t *)vc4_alloc(NULL, size +
+		    args->shader_rec_count * sizeof(vc4_shader_state));
+		if (job->copy == NULL || !takePages(size, &job->lists))
+			return kIOReturnNoMemory;
+		if (copyin((user_addr_t)args->bin_cl, job->copy,
+		    args->bin_cl_size) != 0 ||
+		    copyin((user_addr_t)args->shader_rec, job->copy + records,
+		    args->shader_rec_size) != 0 ||
+		    copyin((user_addr_t)args->uniforms, job->copy + uniforms,
+		    args->uniforms_size) != 0)
+			return kIOReturnVMError;
+		lists = (uint8_t *)job->lists.base.vaddr;
+		exec->bin_u = job->copy;
+		exec->shader_rec_u = job->copy + records;
+		exec->shader_rec_v = lists + records;
+		exec->shader_rec_p = job->lists.base.paddr + records;
+		exec->shader_rec_size = args->shader_rec_size;
+		exec->uniforms_u = job->copy + uniforms;
+		exec->uniforms_v = lists + uniforms;
+		exec->uniforms_p = job->lists.base.paddr + uniforms;
+		exec->uniforms_size = args->uniforms_size;
+		exec->shader_state = (vc4_shader_state *)(job->copy + size);
+		exec->shader_state_size = args->shader_rec_count;
+		exec->bin_memory = fBinning.base.paddr;
+		exec->bin_memory_size = BIN_BYTES;
+		exec->ct0ca = job->lists.base.paddr;
+		if (vc4_validate_bin_cl(lists, exec->bin_u, exec) != 0 ||
+		    vc4_validate_shader_recs(exec) != 0)
+			return kIOReturnBadArgument;
+		arm_dcache_clean_range((uint32_t)lists, size);
+		vc4_free(job->copy);
+		job->copy = NULL;
+	}
+	i = vc4_get_rcl(exec);
+	if (i != 0)
+		return i == (uint32_t)-ENOMEM ? kIOReturnNoMemory :
+		    kIOReturnBadArgument;
+	arm_dcache_clean_range((uint32_t)job->rendering.base.vaddr,
+	    exec->ct1ea - exec->ct1ca);
+	return kIOReturnSuccess;
+}
+
+IOReturn
+BCM2835V3D::submit(V3DClient *client, const drm_vc4_submit_cl *args,
+    uint64_t *number)
+{
+	V3DJob *job = (V3DJob *)vc4_alloc(NULL, sizeof(*job));
+	IOReturn err;
+	uint32_t i;
+
+	if (job == NULL)
+		return kIOReturnNoMemory;
+	job->unit = this;
+	job->args = *args;
+	client->retain();
+	job->client = client;
+	err = prepare(job);
+	if (err != kIOReturnSuccess) {
+		discard(job);
+		return err;
+	}
+	IOLockLock(fLock);
+	while (fQueued >= QUEUE_MAX) {
+		if (IOLockSleep(fLock, &fDone, THREAD_ABORTSAFE) !=
+		    THREAD_AWAKENED && fQueued >= QUEUE_MAX) {
+			IOLockUnlock(fLock);
+			discard(job);
+			return kIOReturnAborted;
+		}
+	}
+	*number = job->number = ++fNumber;
+	for (i = 0; i < job->exec.bo_count; i++)
+		job->buffers[i]->fLastJob = job->number;
+	*fLast = job;
+	fLast = &job->next;
+	fQueued++;
+	IOLockWakeup(fLock, &fFirst, true);
+	IOLockUnlock(fLock);
+	return kIOReturnSuccess;
+}
+
+IOReturn
+BCM2835V3D::wait(uint64_t number, uint64_t microseconds)
+{
+	IOReturn err = kIOReturnSuccess;
+	AbsoluteTime deadline;
+	int result;
+
+	if (microseconds > 3600000000ull)
+		microseconds = 3600000000ull;
+	clock_interval_to_deadline((uint32_t)(microseconds / 1000 + 1),
+	    kMillisecondScale, &deadline);
+	IOLockLock(fLock);
+	if (number > fNumber)
+		err = kIOReturnBadArgument;
+	while (err == kIOReturnSuccess && fDone < number) {
+		if (microseconds == 0) {
+			err = kIOReturnTimeout;
+			break;
+		}
+		result = IOLockSleepDeadline(fLock, &fDone, deadline,
+		    THREAD_ABORTSAFE);
+		if (fDone >= number)
+			break;
+		if (result == THREAD_TIMED_OUT)
+			err = kIOReturnTimeout;
+		else if (result != THREAD_AWAKENED)
+			err = kIOReturnAborted;
+	}
+	IOLockUnlock(fLock);
+	return err;
+}
+
+uint64_t
+BCM2835V3D::lastJob(V3DBuffer *buffer)
+{
+	uint64_t number;
+
+	IOLockLock(fLock);
+	number = buffer->fLastJob;
+	IOLockUnlock(fLock);
+	return number;
+}
+
+/* Note what happened, for the thread. Runs with interrupts off. */
+void
+BCM2835V3D::interrupt(void *arg)
+{
+	BCM2835V3D *self = (BCM2835V3D *)arg;
+	uint32_t events;
+
+	barrier();
+	events = V3D_INTCTL & V3D_INTENA;
+	V3D_INTCTL = events;
+	/* This one stays until there is memory. */
+	if (events & INT_NO_MEMORY)
+		V3D_INTDIS = INT_NO_MEMORY;
+	barrier();
+	if (events != 0) {
+		self->fEvents |= events;
+		thread_wakeup((event_t)&self->fEvents);
+	}
+}
+
+/* Run a list, and sleep until its pass is over. */
+bool
+BCM2835V3D::pass(uint32_t list, uint32_t start, uint32_t end)
+{
+	uint32_t wanted = list == 0 ? INT_SORTED : INT_DRAWN;
+	uint32_t at = 0, now;
+	const char *why = NULL;
+
+	barrier();
+	V3D_INTDIS = INT_ALL;
+	V3D_INTCTL = INT_ALL;
+	fEvents = 0;
+	V3D_L2CACTL = L2_CLEAR;
+	V3D_SLCACTL = SLICES_CLEAR;
+	if (list == 0) {
+		V3D_BPOA = fBinning.base.paddr + BIN_BYTES;
+		V3D_BPOS = SPILL_BYTES;
+	}
+	V3D_INTENA = list == 0 ? wanted | INT_NO_MEMORY : wanted;
+	V3D_CTCA(list) = start;
+	V3D_CTEA(list) = end;
+	barrier();
+	while (why == NULL) {
+		assert_wait_timeout((event_t)&fEvents, THREAD_UNINT, HANG_MS,
+		    1000 * NSEC_PER_USEC);
+		if (fEvents != 0) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+		} else if (thread_block(THREAD_CONTINUE_NULL) ==
+		    THREAD_TIMED_OUT && fEvents == 0) {
+			barrier();
+			now = V3D_CTCA(list);
+			if (V3D_CTCS(list) & CT_ERROR)
+				why = "is wrong";
+			else if (now == at)
+				why = "hangs";
+			at = now;
+			continue;
+		}
+		if (fEvents & wanted)
+			break;
+		barrier();
+		if ((fEvents & INT_NO_MEMORY) && (V3D_PCS & PCS_NO_MEMORY))
+			why = "needs too much memory";
+		else
+			(void)OSBitAndAtomic(~INT_NO_MEMORY, &fEvents);
+	}
+	if (why != NULL) {
+		IOLog("BCM2835V3D: a job %s: list %u at 0x%x of 0x%x to 0x%x, "
+		    "status 0x%x, pipeline 0x%x, errors 0x%x\n", why, list,
+		    V3D_CTCA(list), start, end, V3D_CTCS(list), V3D_PCS,
+		    V3D_ERRSTAT);
+		restart();
+	}
+	barrier();
+	return why == NULL;
+}
+
+/* After a hang only turning it off helps. */
+void
+BCM2835V3D::restart(void)
+{
+	uint32_t i;
+
+	V3D_INTDIS = INT_ALL;
+	barrier();
+	/* Off the bus, both ways, so that the reset can't cut an access short. */
+	for (i = 0; i < 2; i++) {
+		uint32_t began = pe_arm_now_us();
+
+		ASB_V3D(i) = PM_PASSWORD | (ASB_V3D(i) & 0xFFFFFF) | ASB_STOP;
+		while (!(ASB_V3D(i) & ASB_STOPPED) &&
+		    pe_arm_now_us() - began < 1000)
+			;
+	}
+	barrier();
+	PM_GRAFX = PM_PASSWORD | (PM_GRAFX & 0xFFFFFF & ~PM_V3D_RUNS);
+	barrier();
+	IODelay(20);
+	PM_GRAFX = PM_PASSWORD | (PM_GRAFX & 0xFFFFFF) | PM_V3D_RUNS;
+	barrier();
+	IODelay(20);
+	for (i = 2; i-- > 0; ) {
+		uint32_t began = pe_arm_now_us();
+
+		ASB_V3D(i) = PM_PASSWORD | (ASB_V3D(i) & 0xFFFFFF & ~ASB_STOP);
+		while ((ASB_V3D(i) & ASB_STOPPED) &&
+		    pe_arm_now_us() - began < 1000)
+			;
+	}
+	barrier();
+	if (V3D_IDENT0 != IDENT_V3D)
+		IOLog("BCM2835V3D: the 3D unit does not come back\n");
+	reset();
+}
+
+void
+BCM2835V3D::worker(void *arg, wait_result_t)
+{
+	BCM2835V3D *self = (BCM2835V3D *)arg;
+	V3DJob *job;
+	bool ok;
+
+	for (;;) {
+		IOLockLock(self->fLock);
+		while (self->fFirst == NULL)
+			(void)IOLockSleep(self->fLock, &self->fFirst,
+			    THREAD_UNINT);
+		job = self->fFirst;
+		self->fFirst = job->next;
+		if (self->fFirst == NULL)
+			self->fLast = &self->fFirst;
+		IOLockUnlock(self->fLock);
+
+		ok = job->args.bin_cl_size == 0 ||
+		    self->pass(0, job->exec.ct0ca, job->exec.ct0ea);
+		ok = ok && self->pass(1, job->exec.ct1ca, job->exec.ct1ea);
+		if (!ok)
+			OSIncrementAtomic(&job->client->fFailures);
+
+		IOLockLock(self->fLock);
+		self->fDone = job->number;
+		self->fQueued--;
+		IOLockWakeup(self->fLock, &self->fDone, false);
+		IOLockUnlock(self->fLock);
+		self->discard(job);
+	}
+}
+
+IOReturn
+BCM2835V3D::newUserClient(task_t task, void *security_id, UInt32 type,
+    OSDictionary *properties, IOUserClient **handler)
+{
+	V3DClient *client = new V3DClient;
+
+	(void)properties;
+	if (client == NULL)
+		return kIOReturnNoMemory;
+	if (!client->initWithTask(task, security_id, type)) {
+		client->release();
+		return kIOReturnNoMemory;
+	}
+	if (!client->attach(this)) {
+		client->release();
+		return kIOReturnError;
+	}
+	if (!client->start(this)) {
+		client->detach(this);
+		client->release();
+		return kIOReturnError;
+	}
+	*handler = client;
+	return kIOReturnSuccess;
+}
+
 bool
 BCM2835V3D::start(IOService *provider)
 {
 	static bool absent;		/* starting is tried again and again */
 	uint32_t wanted = 0, ident;
+	thread_t thread;
 
 	if (absent || !super::start(provider))
 		return false;
@@ -391,12 +1104,268 @@ BCM2835V3D::start(IOService *provider)
 		IOLog("BCM2835V3D: no 3D unit\n");
 		return false;
 	}
+	vc4_debug = 0;
+	(void)PE_parse_boot_argn("v3ddebug", &vc4_debug, sizeof(vc4_debug));
+	fLast = &fFirst;
+	fLock = IOLockAlloc();
+	if (fLock == NULL || !openPool()) {
+		IOLog("BCM2835V3D: no memory\n");
+		absent = true;
+		return false;
+	}
 	reset();
 	ident = V3D_IDENT1;
-	IOLog("BCM2835V3D: revision %u, %u slices of %u processors, %u MHz\n",
-	    ident & 15, ident >> 4 & 15, ident >> 8 & 15, fClock / 1000000);
+	IOLog("BCM2835V3D: revision %u, %u slices of %u processors, %u MHz, "
+	    "%u MB\n", ident & 15, ident >> 4 & 15, ident >> 8 & 15,
+	    fClock / 1000000, fPoolPages / 256);
 	if (PE_parse_boot_argn("v3dtest", &wanted, sizeof(wanted)) && wanted)
 		(void)test();
+	pe_arm_set_v3d_handler(interrupt, this);
+	arm_irq_enable1(BCM2835_IRQ_V3D);
+	if (kernel_thread_start_priority(worker, this, WORKER_PRIORITY,
+	    &thread) != KERN_SUCCESS)
+		return false;
+	thread_deallocate(thread);
 	registerService();
 	return true;
+}
+
+#undef super
+#define super IOUserClient
+OSDefineMetaClassAndStructors(V3DClient, IOUserClient)
+
+bool
+V3DClient::initWithTask(task_t task, void *security_id, UInt32 type)
+{
+	fTask = task;
+	return super::initWithTask(task, security_id, type);
+}
+
+bool
+V3DClient::start(IOService *provider)
+{
+	if (!super::start(provider))
+		return false;
+	fUnit = OSDynamicCast(BCM2835V3D, provider);
+	fLock = IOLockAlloc();
+	return fUnit != NULL && fLock != NULL;
+}
+
+void
+V3DClient::closeAll(void)
+{
+	V3DBuffer **buffers;
+	uint32_t i, size;
+
+	IOLockLock(fLock);
+	buffers = fBuffers;
+	size = fSize;
+	fBuffers = NULL;
+	fSize = 0;
+	fClosed = true;
+	IOLockUnlock(fLock);
+	for (i = 0; i < size; i++) {
+		if (buffers[i] != NULL)
+			buffers[i]->release();
+	}
+	vc4_free(buffers);
+}
+
+void
+V3DClient::free(void)
+{
+	if (fLock != NULL) {
+		closeAll();
+		IOLockFree(fLock);
+	}
+	super::free();
+}
+
+IOReturn
+V3DClient::clientClose(void)
+{
+	closeAll();
+	terminate();
+	return kIOReturnSuccess;
+}
+
+/* Handle n is fBuffers[n - 1]. */
+V3DBuffer *
+V3DClient::buffer(uint32_t handle)
+{
+	V3DBuffer *b = NULL;
+
+	IOLockLock(fLock);
+	if (handle - 1u < fSize)
+		b = fBuffers[handle - 1];
+	if (b != NULL)
+		b->retain();
+	IOLockUnlock(fLock);
+	return b;
+}
+
+/* Takes over the caller's reference if it returns a handle, not 0. */
+uint32_t
+V3DClient::add(V3DBuffer *b)
+{
+	V3DBuffer **more;
+	uint32_t i;
+
+	IOLockLock(fLock);
+	for (i = 0; i < fSize && fBuffers[i] != NULL; i++)
+		;
+	if (i == fSize) {
+		more = NULL;
+		if (!fClosed && fSize < CLIENT_HANDLES)
+			more = (V3DBuffer **)vc4_alloc(fBuffers,
+			    (fSize + 64) * sizeof(more[0]));
+		if (more == NULL) {
+			IOLockUnlock(fLock);
+			return 0;
+		}
+		fBuffers = more;
+		fSize += 64;
+	}
+	fBuffers[i] = b;
+	IOLockUnlock(fLock);
+	return i + 1;
+}
+
+IOReturn
+V3DClient::closeHandle(uint32_t handle)
+{
+	V3DBuffer *b = NULL;
+
+	IOLockLock(fLock);
+	if (handle - 1u < fSize) {
+		b = fBuffers[handle - 1];
+		fBuffers[handle - 1] = NULL;
+	}
+	IOLockUnlock(fLock);
+	if (b == NULL)
+		return kIOReturnBadArgument;
+	b->release();
+	return kIOReturnSuccess;
+}
+
+IOReturn
+V3DClient::createShader(user_addr_t code, uint64_t size, uint32_t *handle)
+{
+	V3DBuffer *b;
+
+	if (size == 0 || size > SHADER_BYTES || (size & 7) != 0)
+		return kIOReturnBadArgument;
+	b = V3DBuffer::create(fUnit, (uint32_t)size);
+	if (b == NULL)
+		return kIOReturnNoMemory;
+	if (copyin(code, b->fObject.base.vaddr, (vm_size_t)size) != 0) {
+		b->release();
+		return kIOReturnVMError;
+	}
+	b->fObject.validated_shader = vc4_validate_shader(&b->fObject.base);
+	if (b->fObject.validated_shader == NULL) {
+		b->release();
+		return kIOReturnBadArgument;
+	}
+	arm_dcache_clean_range((uint32_t)b->fObject.base.vaddr,
+	    (uint32_t)size);
+	*handle = add(b);
+	if (*handle == 0) {
+		b->release();
+		return kIOReturnNoMemory;
+	}
+	return kIOReturnSuccess;
+}
+
+IOReturn
+V3DClient::clientMemoryForType(UInt32 type, IOOptionBits *options,
+    IOMemoryDescriptor **memory)
+{
+	V3DBuffer *b = buffer(type);
+
+	if (b == NULL)
+		return kIOReturnBadArgument;
+	/* A shader stays as it was checked. */
+	if (b->fObject.validated_shader != NULL) {
+		b->release();
+		return kIOReturnNotPermitted;
+	}
+	*options = kIOMapWriteCombineCache;
+	*memory = b;		/* its reference goes along */
+	return kIOReturnSuccess;
+}
+
+IOReturn
+V3DClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+    IOExternalMethodDispatch *dispatch, OSObject *target, void *reference)
+{
+	static const struct { uint8_t in, out; } counts[] = {
+		{ 0, 5 }, { 1, 2 }, { 1, 0 }, { 2, 1 }, { 0, 1 }, { 2, 0 },
+		{ 2, 0 }, { 0, 1 },
+	};
+	const uint64_t *in = args->scalarInput;
+	uint64_t *out = args->scalarOutput;
+	drm_vc4_submit_cl job;
+	uint32_t handle;
+	uint64_t number;
+	V3DBuffer *b;
+	IOReturn err;
+
+	(void)dispatch;
+	(void)target;
+	(void)reference;
+	if (selector >= sizeof(counts) / sizeof(counts[0]))
+		return kIOReturnUnsupported;
+	if (args->scalarInputCount != counts[selector].in ||
+	    args->scalarOutputCount != counts[selector].out)
+		return kIOReturnBadArgument;
+	/* Jobs and shaders are read from the caller's memory. */
+	if (current_task() != fTask)
+		return kIOReturnNotPermitted;
+
+	switch (selector) {
+	case V3D_CALL_INFO:
+		fUnit->info(out);
+		return kIOReturnSuccess;
+	case V3D_CALL_CREATE:
+		if (in[0] == 0 || in[0] > POOL_BYTES)
+			return kIOReturnBadArgument;
+		b = V3DBuffer::create(fUnit, (uint32_t)in[0]);
+		if (b == NULL)
+			return kIOReturnNoMemory;
+		out[1] = b->fObject.base.base.size;
+		handle = add(b);
+		if (handle == 0) {
+			b->release();
+			return kIOReturnNoMemory;
+		}
+		out[0] = handle;
+		return kIOReturnSuccess;
+	case V3D_CALL_CLOSE:
+		return closeHandle((uint32_t)in[0]);
+	case V3D_CALL_CREATE_SHADER:
+		err = createShader((user_addr_t)in[0], in[1], &handle);
+		if (err == kIOReturnSuccess)
+			out[0] = handle;
+		return err;
+	case V3D_CALL_SUBMIT:
+		if (args->structureInput == NULL ||
+		    args->structureInputSize != sizeof(job))
+			return kIOReturnBadArgument;
+		bcopy(args->structureInput, &job, sizeof(job));
+		return fUnit->submit(this, &job, &out[0]);
+	case V3D_CALL_WAIT_JOB:
+		return fUnit->wait(in[0], in[1]);
+	case V3D_CALL_WAIT_MEMORY:
+		b = buffer((uint32_t)in[0]);
+		if (b == NULL)
+			return kIOReturnBadArgument;
+		number = fUnit->lastJob(b);
+		b->release();
+		return fUnit->wait(number, in[1]);
+	case V3D_CALL_FAILURES:
+		out[0] = (uint32_t)fFailures;
+		return kIOReturnSuccess;
+	}
+	return kIOReturnUnsupported;
 }

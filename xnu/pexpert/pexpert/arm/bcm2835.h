@@ -111,6 +111,7 @@
 #define BCM2835_IRQ_SYSTIMER2		(1u << 2)
 #define BCM2835_IRQ_SYSTIMER3		(1u << 3)
 #define BCM2835_IRQ_USB			(1u << 9)	/* GPU IRQ 9 */
+#define BCM2835_IRQ_V3D			(1u << 10)	/* the 3D unit */
 #define BCM2835_IRQ2_UART0		(1u << 25)	/* GPU IRQ 57, in PENDING2 */
 
 #endif /* _PEXPERT_ARM_BCM2835_H_ */

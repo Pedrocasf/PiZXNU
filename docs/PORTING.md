@@ -855,11 +855,33 @@ when phase 5 starts.
    - A real iPod's touch panel driver sends raw frames that Apple's
      MultitouchHID plug-in turns into such events. We leave that out.
    - **3D** (`iokit/Drivers/graphics/drvBCM2835V3D`), begun 2026-12-26. The
-     goal is OpenGL ES 2.0 for iOS on the Pi's own 3D unit. So far the driver
+     goal is OpenGL ES 2.0 for iOS on the Pi's own 3D unit. The driver
      turns the unit on (the firmware's mailbox does it: "enable QPU") and,
      with the boot argument `v3dtest=1`, draws a triangle in memory, checks
      it and prints it. On a Pi Zero: 250 MHz, 3 slices of 4 processors, 320x480
      in 0.23 ms. QEMU has no such unit; there the driver leaves again.
+   - Programs can use the unit since the same day (`v3d_user.h`): they get
+     memory, map it, hand in jobs and wait for them.
+     - The memory comes from 64 MB that the driver takes at the start, since
+       V3D needs it contiguous. (Less if there is less; iOS has that much
+       less.) It costs no kernel address space: `arm_contiguous_memory` uses
+       the kernel's fixed view of all RAM. A second mapping used up
+       `kernel_map` on the Pi, which then had no room for a thread's stack.
+     - Programs always see it uncached. IOKit lets a program's flags replace
+       those of `clientMemoryForType`, so the driver sets it in `doMap`;
+       before that, programs read old pixels from the processor's cache.
+     - Commands and shaders are checked while they are copied to where the
+       program can't change them. That is Linux 5.10's code with some holes
+       closed ("PiZXNU" in `vc4_*.c`). `make test-v3d-checks` tests it on
+       the PC: bad jobs, and 800000 good ones and shaders with random damage.
+     - A job that gets no further for half a second, or needs more than 2 MB
+       for its lists of triangles, is stopped and counted. The unit is then
+       reset with `PM_GRAFX`, after closing its bridges to the bus. Turning it
+       off and on through the firmware did not bring it back.
+     - `user/systest.c` tests all of it on a real Pi (`make systest-image`).
+       200 jobs with one triangle on 320x480 take 72 ms, checks included.
+     - For whoever writes shader records: without the clipping bit, V3D takes
+       the coordinate shader's clip coordinates for the place on the screen.
    - How iOS 4.2.1 finds its OpenGL ES. `OpenGLES.framework` only hands each
      `gl` function on, through a table in the current context. For the table
      it knows two kinds of engine:
@@ -873,10 +895,10 @@ when phase 5 starts.
    - The plan: give iOS the missing `GLEngine.bundle`, a program of our own.
      None of Apple's files has to change. If it is there it serves both
      versions of OpenGL ES, so it needs 1.1 as well.
-     1. *Kernel*: contiguous memory that programs can map, drawing jobs, and
-        waiting for them. V3D has no MMU and could read or overwrite
-        everything, so the kernel must check each command and shader first.
-        Linux's checks (`vc4_validate*.c`, MIT licence) can be ported.
+     1. *Kernel* (done): contiguous memory that programs can map, drawing
+        jobs, and waiting for them. V3D has no MMU and could read or
+        overwrite everything, so the kernel checks each command and shader
+        first.
      2. *Engine*: Mesa's OpenGL ES, shader compiler and `vc4` driver (MIT
         licence), built for ARMv6 iOS, on top of those calls.
      3. *Bundle*: the `gli` functions, filling the context's table with

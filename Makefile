@@ -14,6 +14,8 @@
 #                preemption and user-mode code (osfmk/arm/thread_test.c)
 #   make test-syscalls  boot it with user/systest.c as /sbin/launchd: system calls,
 #                Mach traps, fork, exec and faults in user programs
+#   make test-v3d-checks  test on this computer how the kernel checks jobs for
+#                the 3D unit (user/v3dcheck.c); needs no kernel
 #   make ios-repair-image  build/kernel.repair.img: gives the folders of an older
 #                iOS card the right owners (user/fixowners.c)
 #   make systest-image  build/kernel.sys.img: the same test for a real Pi
@@ -82,7 +84,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image ios-repair-image test-syscalls test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -214,9 +216,10 @@ threadtest-image: full
 	$(MAKE) $(BUILD)/kernel.threads.img
 
 # System calls: user/systest.c as /sbin/launchd on its own ramdisk.
-$(BUILD)/systest: user/systest.c
+V3D := $(XNU)/iokit/Drivers/graphics/drvBCM2835V3D
+$(BUILD)/systest: user/systest.c user/v3d_jobs.h $(V3D)/v3d_user.h
 	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
-	    -Os -Wall -Wextra -c -o $@.o $<
+	    -Os -Wall -Wextra -I$(V3D) -c -o $@.o $<
 	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
 
 $(BUILD)/ramdisk.sys.img: $(BUILD)/systest tools/make-hfs-ramdisk.py
@@ -235,7 +238,7 @@ $(BUILD)/kernel.sys.img: $(BUILD)/piboot_sys.elf
 # Repairs a card made with wrong folder owners: user/fixowners.c.
 $(BUILD)/fixowners: user/fixowners.c
 	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
-	    -Os -Wall -Wextra -c -o $@.o $<
+	    -Os -Wall -Wextra -I$(V3D) -c -o $@.o $<
 	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
 
 $(BUILD)/ramdisk.repair.img: $(BUILD)/fixowners tools/make-hfs-ramdisk.py
@@ -259,6 +262,9 @@ systest-image: full
 
 test-syscalls: full $(BUILD)/ramdisk.sys.img
 	boot/qemu-syscalls.sh
+
+test-v3d-checks:
+	$(CURDIR)/boot/test-v3d-checks.sh
 
 test-threads: full $(RAMDISK_IMG)
 	boot/qemu-threads.sh

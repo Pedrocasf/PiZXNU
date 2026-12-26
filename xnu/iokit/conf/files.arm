@@ -7,6 +7,9 @@ iokit/Drivers/storage/drvBCM2835SDHCI/BCM2835SDHCI.cpp		optional iokitcpp
 iokit/Drivers/graphics/drvBCM2835Display/IOCoreSurface.cpp	optional iokitcpp
 iokit/Drivers/graphics/drvBCM2835Display/BCM2835Display.cpp	optional iokitcpp
 iokit/Drivers/graphics/drvBCM2835V3D/BCM2835V3D.cpp	optional iokitcpp
+iokit/Drivers/graphics/drvBCM2835V3D/vc4_validate.c	standard
+iokit/Drivers/graphics/drvBCM2835V3D/vc4_validate_shaders.c	standard
+iokit/Drivers/graphics/drvBCM2835V3D/vc4_render_cl.c	standard
 iokit/Drivers/hid/drvPiConsoleHID/PiConsoleHID.cpp		optional iokitcpp
 iokit/Drivers/misc/drvPiKeyStore/AppleKeyStore.cpp		optional iokitcpp
 iokit/Drivers/misc/drvPiFileIntegrity/AppleMobileFileIntegrity.cpp	optional iokitcpp
