@@ -15,6 +15,7 @@ sends "PZXR"), waits for PiBoot's load window and sends the file. Protocol:
 see boot/piboot/loader.c. Needs only the Python standard library.
 --attach sends no kernel, it shows the console of the one that runs.
 --input presses buttons and touches the screen; see tools/pi_input.py.
+The Pi has no clock, so piload tells it the time (UTC) every 10 seconds.
 On Windows (and from WSL) use tools/piload.ps1 / tools/piload instead.
 """
 import argparse
@@ -183,7 +184,7 @@ def monitor(link, con, inputs):
     note("console; Ctrl-] quits")
     stdin_tty = os.isatty(0)
     old = termios.tcgetattr(0) if stdin_tty else None
-    start = time.monotonic()
+    start = clock_next = time.monotonic()
     if stdin_tty:
         tty.setraw(0)
     try:
@@ -198,6 +199,9 @@ def monitor(link, con, inputs):
                 wait = max(0, min(wait, start + inputs[0][0] - time.monotonic()))
             r, _, _ = select.select(fds, [], [], wait)
             try:
+                if time.monotonic() >= clock_next:
+                    link.write(b"\x10c%08x" % int(time.time() + 0.5))
+                    clock_next = time.monotonic() + 10
                 if inputs and time.monotonic() >= start + inputs[0][0]:
                     link.write(inputs.pop(0)[1])
                 if link.fd in r:

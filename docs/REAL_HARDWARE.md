@@ -138,6 +138,12 @@ what was sent, after volume and mute, of at most 32767; 0 means silence. `HDMI s
 at the start; if the packets are 0, the firmware found no sound on the screen,
 and `hdmi_drive=2` in `config.txt` may turn it on.
 
+The Pi has no clock of its own. `tools/piload` tells it the time whenever it is
+connected, also with `--attach`; started without a PC, iOS goes on from when it
+was last used. Choose your time zone once, in Settings, General, Date & Time:
+until then iOS shows UTC. A time set there by hand is put right again while
+`piload` is connected. The battery always shows full and plugged in.
+
 If iOS seems stuck, Ctrl-T on the console (or `tools/piload --status 60`)
 prints a report on every thread: state, what it waits for, user and kernel
 addresses. It comes from its own timer interrupt, which also answers the USB

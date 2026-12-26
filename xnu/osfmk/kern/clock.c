@@ -363,6 +363,12 @@ clock_gettimeofday(
 	splx(s);
 }
 
+#if defined(__arm__)
+static boolean_t	clock_calend_set;	/* by someone who knows the time */
+
+void	clock_raise_calendar(clock_sec_t secs);
+#endif
+
 /*
  *	clock_set_calendar_microtime:
  *
@@ -386,6 +392,9 @@ clock_set_calendar_microtime(
 	spl_t				s;
 
 	newsecs = (microsecs < 500*USEC_PER_SEC)? secs: secs + 1;
+#if defined(__arm__)
+	clock_calend_set = TRUE;
+#endif
 
 	s = splclock();
 	clock_lock();
@@ -433,6 +442,30 @@ clock_set_calendar_microtime(
 	clock_track_calend_nowait();
 #endif
 }
+
+#if defined(__arm__)
+/*
+ *	clock_raise_calendar:
+ *
+ *	PiZXNU: the board has no clock that runs
+ *	while it is off. A disk tells when it was
+ *	last changed, and it is not earlier than
+ *	that. Does nothing once the time was set.
+ */
+void
+clock_raise_calendar(
+	clock_sec_t			secs)
+{
+	clock_sec_t			now;
+	clock_usec_t		microsecs;
+
+	clock_get_calendar_microtime(&now, &microsecs);
+	if (clock_calend_set || secs <= now)
+		return;
+	clock_set_calendar_microtime(secs, 0);
+	clock_calend_set = FALSE;
+}
+#endif
 
 /*
  *	clock_initialize_calendar:

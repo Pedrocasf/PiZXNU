@@ -7,7 +7,8 @@
  * its children. The layouts are those iOS 4.2.1 reads; IOHIDFamily's published
  * sources describe a slightly later version.
  *
- * Two such services are made here, a touch panel and a set of buttons.
+ * Two such services are made here, a touch panel and a set of buttons. The PC
+ * also sends the time, as the board has no clock of its own.
  * pexpert's console code picks the commands out of what the PC types
  * (pexpert/arm/pe_serial.c); a real touch panel would only have to call
  * touch() instead.
@@ -21,6 +22,7 @@
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IODataQueue.h>
 #include <kern/thread_call.h>
+#include <kern/clock.h>
 #include <pexpert/arm/console_input.h>
 
 #define QUEUE_BYTES		8192
@@ -554,6 +556,23 @@ PiConsoleHID::deliver(thread_call_param_t self, thread_call_param_t)
 	IOLockUnlock(me->fLock);
 }
 
+/* The PC repeats the time; only a real difference is worth a change. */
+static void
+set_clock(uint32_t seconds)
+{
+	clock_sec_t now;
+	clock_usec_t us;
+	int32_t off;
+
+	clock_get_calendar_microtime(&now, &us);
+	off = (int32_t)(seconds - (uint32_t)now);
+	if (off > -2 && off < 2)
+		return;
+	clock_set_calendar_microtime(seconds, 0);
+	IOLog("PiConsoleHID: clock set by the PC, from %u to %u\n",
+	    (uint32_t)now, seconds);
+}
+
 void
 PiConsoleHID::handle(const pe_arm_input_t *in)
 {
@@ -570,6 +589,9 @@ PiConsoleHID::handle(const pe_arm_input_t *in)
 			break;			/* lifted twice */
 		fDown = in->down;
 		fTouch->touch(in->x, in->y, in->down, changed);
+		break;
+	case PE_ARM_INPUT_CLOCK:
+		set_clock(in->seconds);
 		break;
 	}
 }
