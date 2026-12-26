@@ -103,6 +103,21 @@ arm_irq_enable1(uint32_t bits)
 	arm_dsb();
 }
 
+/* The same for GPU interrupts 32 to 63. */
+void
+arm_irq_enable2(uint32_t bits)
+{
+	arm_dsb();
+	*reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_ENABLE2) = bits;
+	arm_dsb();
+}
+
+uint32_t
+arm_irq_pending2(void)
+{
+	return *reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_PENDING2);
+}
+
 void
 arm_irq_disable1(uint32_t bits)
 {

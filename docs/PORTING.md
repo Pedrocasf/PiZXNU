@@ -345,9 +345,9 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 111 checks of
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 116 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, compressed files, faults, VFP,
-   signal handlers, the commpage, the display, the touch panel, sound, the battery and the clock. All
+   signal handlers, the commpage, the display, the touch panel, sound, the battery, the clock and the network. All
    passed on a real Pi Zero v1.3 the same day. To test touch there, send
    `tap 80 120` while it waits for one; without it that check is left out. The test leaves a pattern on the screen: red,
    green, blue and white bars, dark on the left, in a white frame. In QEMU
@@ -756,9 +756,23 @@ when phase 5 starts.
      matching calls the other one; without it no property is published.
    - An `ios-sd.img` made before 72896a9 fails the full `fsck_hfs` once it was
      not unmounted, and launchd then restarts for ever: make a new one.
-   - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
-     `sysctl` and `proc_info` requests return `ENOTSUP`. There
-     is no network.
+   - The network goes over the USB console. `tools/piload --net` is the
+     router: `tools/pi_net.py` answers ARP, DHCP and DNS, and opens a socket
+     on the PC for each connection of the Pi's, so it needs no administrator
+     and no driver. Ethernet frames travel among the console's other bytes
+     (`pexpert/arm/console_net.h`), about 500 KB/s in each direction at once.
+     The USB controller and the UART now raise interrupts; the 100 Hz poll
+     stays for when they don't.
+   - `PiNetwork` is `en0`. iOS's configd finds it in the I/O registry as an
+     `IOEthernetInterface` with a unit number, and sets it up with DHCP by
+     itself. It needs `IONetworkStack` to exist, too. The driver waits for the
+     resource `IOBSD`: the network stack starts after I/O Kit.
+   - The kernel must have `INET6`. mDNSResponder, which looks up names for
+     all programs, closes its IPv4 socket if it can't have an IPv6 one, and no
+     query ever leaves. The PC's router itself is IPv4 only.
+   - After switching a kernel option (`xnu/bsd/conf/MASTER.arm`), build from
+     scratch: neither the option's header nor the objects are always remade.
+   - Known gaps: some `sysctl` and `proc_info` requests return `ENOTSUP`.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
    touch panel remain.

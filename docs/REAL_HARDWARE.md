@@ -30,7 +30,7 @@ full kernel over USB and `threadtest=2` reported
 on 2026-12-18 and 19 is not known.
 
 To run the system call test on the board: `make systest-image`, then
-`tools/piload --piboot build/kernel.sys.img`.
+`tools/piload --net --net-echo --piboot build/kernel.sys.img`.
 
 ## Full kernel and HFS+ ramdisk
 
@@ -137,6 +137,19 @@ log says how it went, such as
 what was sent, after volume and mute, of at most 32767; 0 means silence. `HDMI sound: scheduler ... packets ...` appears
 at the start; if the packets are 0, the firmware found no sound on the screen,
 and `hdmi_drive=2` in `config.txt` may turn it on.
+
+`--net` shares the PC's network with the Pi, for as long as piload runs:
+
+```sh
+tools/piload --attach --touch --net
+```
+
+iOS connects by itself, a few seconds later. There is no Wi-Fi symbol, as this
+is not Wi-Fi. Nothing outside can connect to the Pi, but the Pi can reach the
+internet and your local network. `--net-log` also lists the names and addresses
+it connects to; iOS contacts Apple's servers on its own. On Windows `--net`
+needs WSL. Web pages have to be plain `http`, or `https` that still accepts
+what a browser of 2010 can do.
 
 The Pi has no clock of its own. `tools/piload` tells it the time whenever it is
 connected, also with `--attach`; started without a PC, iOS goes on from when it

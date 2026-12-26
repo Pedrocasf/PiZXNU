@@ -1314,6 +1314,98 @@ test_compressed(void)
 	}
 }
 
+/*
+ * The network of tools/piload --net --net-echo: its router returns what port
+ * 7 gets. There is no DHCP client here, so set the address it would give.
+ */
+#define SYS_ioctl	54
+#define SYS_socket	97
+#define SYS_connect	98
+#define SIOCAIFADDR	0x8040691au
+#define SIOCSIFFLAGS	0x80206910u
+#define SIOCGIFFLAGS	0xc0206911u
+#define SIOCGIFMEDIA	0xc0286938u
+#define ECHO_BYTES	(512u * 1024)
+
+static u8
+echo_byte(u32 i)
+{
+	return (u8)(i ^ i >> 8 ^ i >> 16);
+}
+
+static void
+test_network(void)
+{
+	static const u8 address[64] = "en0\0\0\0\0\0\0\0\0\0\0\0\0\0"
+	    "\20\2\0\0\12\117\0\2\0\0\0\0\0\0\0\0"
+	    "\20\2\0\0\12\117\0\377\0\0\0\0\0\0\0\0"
+	    "\20\2\0\0\377\377\377\0\0\0\0\0\0\0\0";
+	static const u8 router[16] = "\20\2\0\7\12\117\0\1";
+	static u8 buffer[16384];
+	volatile u32 media[10], request[8];
+	u32 s, i, n, tries, pid, good = 1;
+	u64 start;
+
+	media[0] = request[0] = 'e' | 'n' << 8 | '0' << 16;
+	for (i = 1; i < 10; i++)
+		media[i] = 0;
+	for (i = 1; i < 8; i++)
+		request[i] = 0;
+	call3(SYS_socket, 2, 2, 0);
+	s = last.r0;
+	check(call3(SYS_ioctl, s, SIOCGIFFLAGS, request) == 0,
+	    "a network interface");
+	request[4] |= 1;			/* IFF_UP */
+	check(call3(SYS_ioctl, s, SIOCSIFFLAGS, request) == 0 &&
+	    call3(SYS_ioctl, s, SIOCAIFADDR, address) == 0, "set it up");
+	for (tries = 0; tries < 50 && media[6] != 3; tries++) {
+		u64 t = now() + 100000;
+
+		media[8] = 0;
+		if (call3(SYS_ioctl, s, SIOCGIFMEDIA, media))
+			break;
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+	}
+	call1(SYS_close, s);
+	check(media[6] == 3, "the PC shares its network");
+	if (media[6] != 3)
+		return;
+
+	call3(SYS_socket, 2, 1, 0);
+	s = last.r0;
+	check(call3(SYS_connect, s, router, 16) == 0, "connect to the PC");
+	start = now();
+	call0(SYS_fork);
+	if (last.r1) {
+		for (i = 0; i < ECHO_BYTES; i += n) {
+			for (n = 0; n < sizeof(buffer); n++)
+				buffer[n] = echo_byte(i + n);
+			if (call3(SYS_write, s, buffer, n) || last.r0 != n)
+				break;
+		}
+		call1(SYS_exit, 0);
+	}
+	pid = last.r0;
+	for (i = 0; i < ECHO_BYTES && good; i += n) {
+		n = call3(SYS_read, s, buffer, sizeof(buffer)) ? 0 : last.r0;
+		good = n != 0;
+		for (u32 j = 0; j < n; j++)
+			good &= buffer[j] == echo_byte(i + j);
+	}
+	check(good && i == ECHO_BYTES, "what the PC sends back");
+	put("syscall self-test: network ");
+	/* There is no function for a division by a variable here. */
+	n = (u32)(now() - start) >> 10;		/* 1.024 ms each */
+	for (i = 0; (i + 1) * (n + 1) <= ECHO_BYTES / 1024 * 977; i++)
+		__asm__ volatile("");		/* or it becomes a division */
+	putnum(i);
+	put(" KB/s each way\n");
+	if (!good)
+		call2(SYS_kill, pid, SIGKILL);
+	call(SYS_wait4, pid, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+	call1(SYS_close, s);
+}
+
 static int
 same(const char *a, const char *b)
 {
@@ -1344,6 +1436,7 @@ main(u32 *sp)
 	test_mach();
 	test_display();
 	test_input();
+	test_network();
 	test_sound();
 	test_commpage();
 	test_vfp();

@@ -13,6 +13,8 @@ image (build\kernel.img). The port defaults to the Pi's USB serial device
 ("PZXR") and waits for PiBoot's load window. Protocol: boot/piboot/loader.c.
 -Attach sends nothing and joins the kernel that is running. -Touch opens a
 window that stands for the iPod's screen: the mouse is a finger.
+With -Relay the console goes to and from tools/piload.py, which also shares
+the computer's network with the Pi (tools/piload --net).
 The Pi has no clock, so piload tells it the time (UTC) every 10 seconds.
 From WSL, run tools/piload, which calls this script.
 #>
@@ -26,6 +28,8 @@ param(
     [string]$Status = "",       # seconds after sending: ask for thread reports (Ctrl-T)
     [string]$Send = "",         # SECONDS=HEX,...: bytes to send then (tools/pi_input.py)
     [switch]$Touch,
+    [int]$Relay = 0,            # port of tools/piload.py --relay on this computer
+    [string]$Secret = "",
     [switch]$Attach
 )
 $ErrorActionPreference = "Stop"
@@ -268,6 +272,54 @@ if ($Touch) {
     $script:form.Show()
     Note "touch window open; closing it quits"
 }
+# With -Relay this only moves bytes. What comes from the relay is in pieces, each
+# with its length before it, that may not be broken up.
+$script:bridge = $null
+$script:bridgeIn = New-Object byte[] 1048576
+$script:bridgeHave = 0
+$script:serialIn = New-Object byte[] 65536
+if ($Relay) {
+    $tcp = New-Object System.Net.Sockets.TcpClient "127.0.0.1", $Relay
+    $tcp.NoDelay = $true
+    $script:bridge = $tcp.GetStream()
+    $hello = [System.Text.Encoding]::ASCII.GetBytes($Secret)
+    $script:bridge.Write($hello, 0, $hello.Length)
+}
+
+# Returns whether there was anything to do.
+function Move-Relay {
+    $busy = $false
+    if (((Get-Date) - $script:lastCheck).TotalMilliseconds -gt 500) {
+        $script:lastCheck = Get-Date
+        if (-not (Port-Present)) { throw "port gone" }
+        if ($script:devEvents -and (Get-Event -SourceIdentifier piload-dev -ErrorAction SilentlyContinue)) {
+            Clear-DevEvents
+            throw "device change"
+        }
+        if ($tcp.Client.Poll(0, "SelectRead") -and $tcp.Available -eq 0) { $script:bridgeGone = $true; return $true }
+    }
+    $n = [Math]::Min($script:sp.BytesToRead, $script:serialIn.Length)
+    if ($n -gt 0) {
+        $n = $script:sp.Read($script:serialIn, 0, $n)
+        $script:bridge.Write($script:serialIn, 0, $n)
+        $busy = $true
+    }
+    if ($tcp.Available -gt 0) {
+        $script:bridgeHave += $script:bridge.Read($script:bridgeIn, $script:bridgeHave, $script:bridgeIn.Length - $script:bridgeHave)
+        $busy = $true
+        $at = 0
+        while ($script:bridgeHave - $at -ge 4) {
+            $size = [BitConverter]::ToInt32($script:bridgeIn, $at)
+            if ($script:bridgeHave - $at - 4 -lt $size) { break }
+            $script:sp.Write($script:bridgeIn, $at + 4, $size)
+            $at += 4 + $size
+        }
+        $script:bridgeHave -= $at
+        [Buffer]::BlockCopy($script:bridgeIn, $at, $script:bridgeIn, 0, $script:bridgeHave)
+    }
+    return $busy
+}
+$script:bridgeGone = $false
 $monitorStart = Get-Date
 $clockNext = $monitorStart
 try {
@@ -277,14 +329,17 @@ try {
                 if (-not (Open-Pi 0.5)) { continue }
                 Note "port is back"
             }
-            $null = Read-Pi $(if ($Touch -or $sendNext -lt $sendAt.Count) { 10 } else { 50 })
+            if ($script:bridge) {
+                if (-not (Move-Relay)) { [System.Threading.Thread]::Sleep(1) }
+                if ($script:bridgeGone) { break }
+            } else { $null = Read-Pi $(if ($Touch -or $sendNext -lt $sendAt.Count) { 10 } else { 50 }) }
             if ($script:form) {
                 [System.Windows.Forms.Application]::DoEvents()
                 if (-not $script:form.Visible) { break }
                 while ($script:touchOut.Count) { $script:sp.Write($script:touchOut.Dequeue()) }
                 if ($script:touchMove) { $script:sp.Write($script:touchMove); $script:touchMove = $null }
             }
-            if ((Get-Date) -ge $clockNext) {
+            if (-not $script:bridge -and (Get-Date) -ge $clockNext) {
                 $clockNext = (Get-Date).AddSeconds(10)
                 $script:sp.Write(("{0}c{1:x8}" -f [char]0x10, [DateTimeOffset]::UtcNow.AddSeconds(0.5).ToUnixTimeSeconds()))
             }
@@ -309,4 +364,4 @@ try {
             Note "port went away (USB re-enumeration?); waiting"
         }
     }
-} finally { Close-Pi; if ($script:form) { $script:form.Dispose() } }
+} finally { Close-Pi; if ($script:bridge) { $tcp.Close() }; if ($script:form) { $script:form.Dispose() } }

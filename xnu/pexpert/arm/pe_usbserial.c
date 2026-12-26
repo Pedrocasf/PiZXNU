@@ -7,8 +7,8 @@
  * its inbox usbser.sys, and Linux and macOS their cdc-acm drivers. Runs at
  * full speed (12 Mbit/s): 64-byte bulk packets, which is plenty for a
  * console. The controller is used in slave (FIFO, no DMA) mode, so there
- * are no cache-coherency concerns, and everything is polled: interrupts
- * stay masked.
+ * are no cache-coherency concerns, and everything is polled. The kernel can
+ * have an interrupt say when to poll (usbser_enable_interrupts()).
  *
  * Endpoints: EP0 control, EP1 OUT bulk (host -> Pi), EP1 IN bulk (Pi ->
  * host), EP2 IN interrupt (CDC notifications; never sent).
@@ -60,6 +60,7 @@
 #define GUSBCFG_TERMSELDLPULSE	(1u << 22)
 #define GUSBCFG_FORCEHOST	(1u << 29)
 #define GUSBCFG_FORCEDEV	(1u << 30)
+#define GAHBCFG_GLBLINTRMSK	(1u << 0)
 #define GAHBCFG_NPTXFEMPLVL	(1u << 7)
 #define GRSTCTL_CSFTRST		(1u << 0)
 #define GRSTCTL_RXFFLSH		(1u << 4)
@@ -71,6 +72,8 @@
 #define GINTSTS_USBSUSP		(1u << 11)
 #define GINTSTS_USBRST		(1u << 12)
 #define GINTSTS_ENUMDONE	(1u << 13)
+#define GINTSTS_IEPINT		(1u << 18)
+#define DIEPMSK_XFERCOMPL	(1u << 0)
 #define GHWCFG4_DEDFIFO		(1u << 25)
 #define DCFG_DEVSPD_FS		(1u << 0)	/* full speed on the UTMI+ (HS) PHY */
 #define DCFG_DEVADDR_MASK	(0x7Fu << 4)
@@ -111,8 +114,11 @@
  * Bulk IN packets carry at most 63 bytes. A full-sized packet doesn't end a
  * transfer for a host reading into a larger buffer, so the tail of a burst
  * could sit undelivered until more output came; short packets always end it.
+ * One packet is one transfer: transfers of several stalled on a Pi Zero v1.3.
  */
 #define BULK_TX_CHUNK	(BULK_MPS - 1)
+/* An OUT transfer: whole packets, that fit the RX FIFO with others. */
+#define BULK_RX_PACKETS	8
 
 /* ---- USB descriptors ---- */
 #define USB_VID		0x1209
@@ -152,8 +158,8 @@ static const uint8_t config_desc[CONFIG_TOTAL] = {
 static const char *const strings[] = { 0, "PiZXNU", "PiZXNU console", "0001" };
 
 /* ---- State ---- */
-#define TX_RING		16384	/* power of two */
-#define RX_RING		4096	/* power of two */
+#define TX_RING		65536	/* power of two */
+#define RX_RING		16384	/* power of two */
 
 static struct {
 	uintptr_t base;
@@ -170,7 +176,7 @@ static struct {
 	uint32_t rx_head, rx_tail;
 	/*
 	 * EP1 OUT is only re-armed while the RX ring has room for a whole
-	 * packet; until then the host gets NAKs and retries. That makes the
+	 * transfer; until then the host gets NAKs and retries. That makes the
 	 * host -> Pi direction lossless (the kernel loader relies on it).
 	 */
 	int ep1_out_paused;
@@ -345,12 +351,14 @@ string_desc(uint8_t index, uint8_t *out)
 static void
 ep1_out_arm(void)
 {
-	if (RX_RING - (us.rx_head - us.rx_tail) < BULK_MPS) {
+	if (RX_RING - (us.rx_head - us.rx_tail) <
+	    BULK_RX_PACKETS * BULK_MPS) {
 		us.ep1_out_paused = 1;
 		return;
 	}
 	us.ep1_out_paused = 0;
-	wr(DOEPTSIZ(1), TSIZ_PKTCNT(1) | BULK_MPS);
+	wr(DOEPTSIZ(1), TSIZ_PKTCNT(BULK_RX_PACKETS) |
+	    (BULK_RX_PACKETS * BULK_MPS));
 	wr(DOEPCTL(1), rd(DOEPCTL(1)) | EPCTL_EPENA | EPCTL_CNAK);
 }
 
@@ -675,6 +683,7 @@ usbser_poll(void)
 	}
 	/* Interrupt bits are set whether or not they are masked; keep them clear. */
 	wr(DIEPINT(0), 0xFF);
+	wr(DIEPINT(1), 0xFF);
 	if (us.ep1_out_paused && us.state >= USBSER_CONFIGURED)
 		ep1_out_arm();
 	tx_kick();
@@ -686,6 +695,36 @@ usbser_putc(char c)
 {
 	if (us.tx_head - us.tx_tail < TX_RING)
 		us.tx[us.tx_head++ & (TX_RING - 1)] = (uint8_t)c;
+}
+
+uint32_t
+usbser_room(void)
+{
+	return TX_RING - (us.tx_head - us.tx_tail);
+}
+
+int
+usbser_write(const uint8_t *buf, uint32_t len)
+{
+	if (TX_RING - (us.tx_head - us.tx_tail) < len)
+		return 0;
+	for (uint32_t i = 0; i < len; i++)
+		us.tx[us.tx_head++ & (TX_RING - 1)] = buf[i];
+	return 1;
+}
+
+void
+usbser_enable_interrupts(void)
+{
+	if (us.state == USBSER_OFF)
+		return;
+	dmb();
+	wr(DIEPMSK, DIEPMSK_XFERCOMPL);
+	wr(DAINTMSK, 1u << 1);			/* EP1 IN: a transfer went out */
+	wr(GINTMSK, GINTSTS_RXFLVL | GINTSTS_USBRST | GINTSTS_ENUMDONE |
+	    GINTSTS_USBSUSP | GINTSTS_IEPINT);
+	wr(GAHBCFG, rd(GAHBCFG) | GAHBCFG_GLBLINTRMSK);
+	dmb();
 }
 
 int
@@ -715,6 +754,7 @@ usbser_shutdown(uint32_t drain_timeout_us)
 	    (us.tx_head != us.tx_tail || (rd(DIEPCTL(1)) & EPCTL_EPENA)))
 		usbser_poll();
 	wr(DCTL, rd(DCTL) | DCTL_SFTDISCON);	/* the host sees an unplug */
+	wr(GAHBCFG, rd(GAHBCFG) & ~GAHBCFG_GLBLINTRMSK);
 	dmb();
 	us.state = USBSER_OFF;
 	/*
