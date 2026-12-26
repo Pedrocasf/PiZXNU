@@ -172,6 +172,7 @@ __asm__(
 #define SYS_reboot	55
 #define SYS_execve	59
 #define SYS_munmap	73
+#define SYS_gettimeofday 116
 #define SYS_pread	153
 #define SYS_mmap	197
 #define SYS_lseek	199
@@ -869,9 +870,9 @@ put_string(u32 *to, const char *s)
 	return n;
 }
 
-/* A connection to the first service the matching dictionary fits. */
+/* The first service the matching dictionary fits. */
 static u32
-open_service(u32 master, u32 task, const char *matching)
+find_service(u32 master, const char *matching)
 {
 	u32 service = 0, tries, n;
 
@@ -889,6 +890,15 @@ open_service(u32 master, u32 task, const char *matching)
 			call2((u32)-90, (u32)t, (u32)(t >> 32));
 		}
 	}
+	return service;
+}
+
+/* A connection to it. */
+static u32
+open_service(u32 master, u32 task, const char *matching)
+{
+	u32 service = find_service(master, matching);
+
 	if (service == 0)
 		return 0;
 	big_msg[6] = 2;				/* descriptors */
@@ -1113,6 +1123,13 @@ test_input(void)
 	    "<dict><key>HIDServiceSupport</key><true/>"
 	    "<key>PrimaryUsagePage</key><integer>13</integer></dict></dict>");
 	check(touch != 0, "a touch panel");
+	check(find_service(master, "<dict><key>IOProviderClass</key>"
+	    "<string>IOPMPowerSource</string><key>IOPropertyMatch</key><dict>"
+	    "<key>CurrentCapacity</key><integer>100</integer>"
+	    "<key>MaxCapacity</key><integer>100</integer>"
+	    "<key>ExternalConnected</key><true/>"
+	    "<key>FullyCharged</key><true/></dict></dict>") != 0,
+	    "a full battery");
 	if (touch == 0)
 		return;
 	check(method(touch, 0, &master, 1, 0, 0, 0, 0) != 0, "open the panel");
@@ -1144,6 +1161,9 @@ test_input(void)
 	check(good, "a tap at a quarter of the screen");
 	if (good)
 		put("syscall self-test: tap received\n");
+	/* Whoever taps with tools/piload also sends the time. */
+	check(call2(SYS_gettimeofday, (u32)&n, 0) == 0 &&
+	    last.r0 > 1790000000, "the time, from the PC");
 }
 
 /*

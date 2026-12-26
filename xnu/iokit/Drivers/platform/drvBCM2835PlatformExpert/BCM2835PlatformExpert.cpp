@@ -126,7 +126,9 @@ BCM2835PlatformExpert::start(IOService *provider)
 	 * bsd_init's IOKitInitializeTime() waits for an "IORTC" resource (up
 	 * to 30 s) before it continues. The BCM2835 has no battery-backed
 	 * clock; publish the resource so boot does not stall, and let the
-	 * time-of-day methods fall back to the base class's 0 for now.
+	 * time-of-day methods fall back to the base class's 0. The time comes
+	 * later, from the disks (clock_raise_calendar()) and from the PC
+	 * (PiConsoleHID).
 	 */
 	IOService::publishResource("IORTC", NULL);
 

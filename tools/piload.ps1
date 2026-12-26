@@ -13,6 +13,7 @@ image (build\kernel.img). The port defaults to the Pi's USB serial device
 ("PZXR") and waits for PiBoot's load window. Protocol: boot/piboot/loader.c.
 -Attach sends nothing and joins the kernel that is running. -Touch opens a
 window that stands for the iPod's screen: the mouse is a finger.
+The Pi has no clock, so piload tells it the time (UTC) every 10 seconds.
 From WSL, run tools/piload, which calls this script.
 #>
 param(
@@ -268,6 +269,7 @@ if ($Touch) {
     Note "touch window open; closing it quits"
 }
 $monitorStart = Get-Date
+$clockNext = $monitorStart
 try {
     while ($true) {
         try {
@@ -281,6 +283,10 @@ try {
                 if (-not $script:form.Visible) { break }
                 while ($script:touchOut.Count) { $script:sp.Write($script:touchOut.Dequeue()) }
                 if ($script:touchMove) { $script:sp.Write($script:touchMove); $script:touchMove = $null }
+            }
+            if ((Get-Date) -ge $clockNext) {
+                $clockNext = (Get-Date).AddSeconds(10)
+                $script:sp.Write(("{0}c{1:x8}" -f [char]0x10, [DateTimeOffset]::UtcNow.AddSeconds(0.5).ToUnixTimeSeconds()))
             }
             if ($sendNext -lt $sendAt.Count) {
                 $when, $hex = $sendAt[$sendNext] -split '='

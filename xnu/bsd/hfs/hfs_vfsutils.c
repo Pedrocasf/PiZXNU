@@ -366,6 +366,15 @@ OSErr hfs_MountHFSPlusVolume(struct hfsmount *hfsmp, HFSPlusVolumeHeader *vhp,
 	vcb->vcbSigWord	= signature;
 	vcb->vcbJinfoBlock = SWAP_BE32(vhp->journalInfoBlock);
 	vcb->vcbLsMod	= to_bsd_time(SWAP_BE32(vhp->modifyDate));
+#if defined(__arm__)
+	{
+		/* PiZXNU: osfmk/kern/clock.c */
+		extern void clock_raise_calendar(clock_sec_t secs);
+
+		if ((int32_t)vcb->vcbLsMod > 0)
+			clock_raise_calendar(vcb->vcbLsMod);
+	}
+#endif
 	vcb->vcbAtrb	= SWAP_BE32(vhp->attributes);
 	vcb->vcbClpSiz	= SWAP_BE32(vhp->rsrcClumpSize);
 	vcb->vcbNxtCNID	= SWAP_BE32(vhp->nextCatalogID);

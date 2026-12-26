@@ -345,9 +345,9 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 109 checks of
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 111 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, compressed files, faults, VFP,
-   signal handlers, the commpage, the display, the touch panel and sound. All
+   signal handlers, the commpage, the display, the touch panel, sound, the battery and the clock. All
    passed on a real Pi Zero v1.3 the same day. To test touch there, send
    `tap 80 120` while it waits for one; without it that check is left out. The test leaves a pattern on the screen: red,
    green, blue and white bars, dark on the left, in a white frame. In QEMU
@@ -746,10 +746,19 @@ when phase 5 starts.
      word of a `cval` note. If it is wrong there, iOS believes the volume is 0
      and mutes. iOS's volume scale is for earphones, so the driver takes each
      of its dB as half a dB.
+   - The board has no clock that runs while it is off. `tools/piload` sends
+     the time (UTC) over the console on connecting and every 10 seconds, and
+     `PiConsoleHID` sets the calendar if it is 2 seconds off or more. Without
+     a PC, mounting an HFS+ volume moves the calendar up to the volume's last
+     change (`clock_raise_calendar()`), so time goes on from the last use.
+   - The battery is `PiPowerSource`, an `IOPMPowerSource` that is always full
+     and on mains power. The class's own `init()` takes no personality, and
+     matching calls the other one; without it no property is published.
+   - An `ios-sd.img` made before 72896a9 fails the full `fsck_hfs` once it was
+     not unmounted, and launchd then restarts for ever: make a new one.
    - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
      `sysctl` and `proc_info` requests return `ENOTSUP`. There
-     is no network, clock or battery: it is always January 1, and the
-     battery looks empty.
+     is no network.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
    touch panel remain.

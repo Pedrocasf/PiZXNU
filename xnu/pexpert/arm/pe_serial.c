@@ -157,7 +157,7 @@ pe_arm_set_input_handler(pe_arm_input_handler_t handler, void *context)
 }
 
 /*
- * Touches and buttons (pexpert/arm/console_input.h). Returns 1 if c belongs
+ * Touches, buttons and the time (pexpert/arm/console_input.h). Returns 1 if c belongs
  * to such a command; anything unexpected ends it.
  */
 static int
@@ -174,7 +174,8 @@ input_command(int c)
 	if (kind == 0)
 		return 0;
 	if (kind == 1) {
-		kind = (c == 't' || c == 'u' || c == 'k') ? (uint8_t)c : 0;
+		kind = (c == 't' || c == 'u' || c == 'k' ||
+		    c == 'c') ? (uint8_t)c : 0;
 		digits = 0;
 		value = 0;
 		return kind != 0;
@@ -190,11 +191,14 @@ input_command(int c)
 	value = value << 4 | (uint32_t)c;
 	if (++digits < (kind == 'k' ? 5 : 8))
 		return 1;
-	in.x = in.y = in.usage = 0;
+	in.x = in.y = in.seconds = in.usage = in.down = 0;
 	if (kind == 'k') {
 		in.kind = PE_ARM_INPUT_KEY;
 		in.down = (value & 0xf) != 0;
 		in.usage = (uint16_t)(value >> 4);
+	} else if (kind == 'c') {
+		in.kind = PE_ARM_INPUT_CLOCK;
+		in.seconds = value;
 	} else {
 		in.kind = PE_ARM_INPUT_TOUCH;
 		in.down = kind == 't';
