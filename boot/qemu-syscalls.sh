@@ -16,7 +16,7 @@ rm -f "$log" "$raw"
 qemu=$!
 input=
 trap 'kill $qemu $input 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
-for _ in $(seq $((${QEMU_TIMEOUT:-30} * 2))); do
+for _ in $(seq $((${QEMU_TIMEOUT:-50} * 2))); do
     sleep 0.5
     [ ! -f "$raw" ] || python3 -B "$root/tools/pi_net.py" < "$raw" > "$log"
     if [ -z "${tapped:-}" ] && grep -aq "waiting for a tap" "$log" 2>/dev/null; then

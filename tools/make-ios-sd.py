@@ -28,31 +28,36 @@ SECTOR = 512
 START = 2048
 
 
-MOBILE = 501
-# /private/var as iOS 4.2.1 ships it: path, mode, owner.
-DATA_DIRS = [(p, 0o755, 0) for p in (
-    "Keychains", "Managed Preferences", "Managed Preferences/mobile",
-    "MobileDevice", "MobileDevice/ProvisioningProfiles", "audit", "db",
-    "db/launchd.db", "db/launchd.db/com.apple.launchd", "db/timezone", "ea",
-    "empty", "folders", "log", "log/asl", "log/ppp", "log/sa", "logs", "msgs",
-    "preferences", "root", "root/Library", "root/Library/Preferences", "run",
-    "spool", "spool/mdt", "vm", "wireless", "wireless/Library")]
-DATA_DIRS += [("tmp", 0o1777, 0)]
+MOBILE, SECURITYD, WIRELESS = (501, 501), (64, 0), (25, 25)
+# /private/var as iOS 4.2.1 ships it: path, mode, (owner, group). They matter:
+# securityd, for one, does not run as root and keeps the keychain here.
+DATA_DIRS = [(p, 0o755, (0, 0)) for p in (
+    "Managed Preferences", "MobileDevice", "db", "db/launchd.db",
+    "db/launchd.db/com.apple.launchd", "folders", "log", "log/asl", "log/ppp",
+    "log/sa", "logs", "msgs", "preferences", "root", "root/Library",
+    "root/Library/Preferences", "spool", "vm")]
+DATA_DIRS += [
+    ("Keychains", 0o755, SECURITYD), ("audit", 0o700, (0, 0)),
+    ("db/timezone", 0o777, (0, 0)), ("empty", 0o755, (0, 3)),
+    ("run", 0o775, (0, 1)), ("tmp", 0o1777, (0, 0)),
+    ("wireless", 0o755, WIRELESS), ("wireless/Library", 0o755, WIRELESS)]
 DATA_DIRS += [(p, 0o755, MOBILE) for p in (
-    "mobile", "mobile/Applications", "mobile/Library",
-    "mobile/Library/AddressBook", "mobile/Library/Caches",
-    "mobile/Library/Cookies", "mobile/Library/Inboxes",
-    "mobile/Library/Keyboard", "mobile/Library/Preferences",
-    "mobile/Library/Safari", "mobile/Library/WebClips",
-    "mobile/Library/WebKit", "mobile/Media", "mobile/Media/DCIM",
-    "mobile/Media/PhotoData", "mobile/Media/Photos")]
+    "Managed Preferences/mobile", "MobileDevice/ProvisioningProfiles", "ea",
+    "spool/mdt", "mobile", "mobile/Applications", "mobile/Library",
+    "mobile/Library/Inboxes", "mobile/Library/Preferences")]
+DATA_DIRS += [(p, 0o750, MOBILE) for p in (
+    "mobile/Media", "mobile/Media/DCIM", "mobile/Media/PhotoData",
+    "mobile/Media/Photos")]
+DATA_DIRS += [("mobile/Library/" + p, 0o700, MOBILE) for p in (
+    "AddressBook", "Caches", "Cookies", "Keyboard", "Safari", "WebClips",
+    "WebKit")]
 
 CATALOG_NODES = 256
 
 
 def folder(cnid, date, valence, mode, owner):
     rec = bytearray(hfs.catalog_folder_record(cnid, date, valence))
-    struct.pack_into(">IIBBH", rec, 32, owner, owner, 0, 0, 0o40000 | mode)
+    struct.pack_into(">IIBBH", rec, 32, *owner, 0, 0, 0o40000 | mode)
     return bytes(rec)
 
 
@@ -71,7 +76,7 @@ def data_volume(size_mb):
         children[parent] = children.get(parent, 0) + 1
 
     recs = []
-    for path, mode, owner in [("", 0o755, 0)] + DATA_DIRS:
+    for path, mode, owner in [("", 0o755, (0, 0))] + DATA_DIRS:
         parent, _, name = path.rpartition("/")
         pid, name = (ids[parent], name) if path else (1, "Data")
         recs.append(((pid, name.lower()), hfs.catalog_key(pid, name),

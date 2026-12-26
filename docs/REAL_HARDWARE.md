@@ -138,6 +138,11 @@ what was sent, after volume and mute, of at most 32767; 0 means silence. `HDMI s
 at the start; if the packets are 0, the firmware found no sound on the screen,
 and `hdmi_drive=2` in `config.txt` may turn it on.
 
+Type in the touch window to type on the Pi, whatever the PC's keyboard layout.
+Accents work, the arrows move the cursor, and Ctrl with a letter is Command
+(Ctrl-A, C, X, V). iOS hides its own keyboard from the first key on, and shows
+it again when the window closes.
+
 `--net` shares the PC's network with the Pi, for as long as piload runs:
 
 ```sh
@@ -148,8 +153,30 @@ iOS connects by itself, a few seconds later. There is no Wi-Fi symbol, as this
 is not Wi-Fi. Nothing outside can connect to the Pi, but the Pi can reach the
 internet and your local network. `--net-log` also lists the names and addresses
 it connects to; iOS contacts Apple's servers on its own. On Windows `--net`
-needs WSL. Web pages have to be plain `http`, or `https` that still accepts
-what a browser of 2010 can do.
+needs WSL.
+
+Most `https` sites refuse iOS 4.2.1, whose encryption is too old. With
+`--net-https` the PC does the encryption for it:
+
+```sh
+tools/piload --attach --touch --net-https
+```
+
+Once, open `http://pi.home` in Safari on the Pi, tap "Install the
+certificate", then Install, twice. **The PC then sees all that iOS sends to
+secure sites, passwords too.** piload keeps and logs none of it, but better not
+use accounts that matter: the keychain on the card isn't protected either. The
+certificate's key is in `~/.local/share/pizxnu` on the PC; whoever has it can
+pretend to be any site to this iOS, so don't share it. To undo it, remove the
+profile in Settings, General, Profiles. Without `--net-https`, secure sites are
+as they were. Many pages look wrong, as Safari is from 2010.
+
+A card made before 2026-12-26 says "could not be imported". Repair it once,
+with the Pi connected; it keeps your data. Then restart the Pi:
+
+```sh
+make ios-repair-image && tools/piload --piboot build/kernel.repair.img
+```
 
 The Pi has no clock of its own. `tools/piload` tells it the time whenever it is
 connected, also with `--attach`; started without a PC, iOS goes on from when it

@@ -417,8 +417,11 @@ void
 machine_startup(void)
 {
 	extern int arm_systrace;
+	extern char arm_systrace_name[17];
 
 	(void)PE_parse_boot_argn("systrace", &arm_systrace, sizeof(arm_systrace));
+	(void)PE_parse_boot_argn("systrace_name", arm_systrace_name,
+	    sizeof(arm_systrace_name));
 	machine_conf();
 	kernel_bootstrap();
 	/*NOTREACHED*/

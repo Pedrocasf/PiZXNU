@@ -70,7 +70,7 @@ extern void	throttle_lowpri_io(boolean_t);
  * programs to the serial port, 2 Mach traps too. tools/systrace.py adds the
  * names. osfmk/arm/bsd_arm.c has the rest.
  */
-extern int	arm_systrace;
+extern int	arm_systrace_on(int);
 extern void	arm_trace_stack(const char *, arm_saved_state_t *);
 
 static void
@@ -152,7 +152,7 @@ syscall_finish(arm_saved_state_t *state, struct uthread *ut, proc_t p,
 		}
 	}
 
-	if (arm_systrace)
+	if (arm_systrace_on(1))
 		kprintf("SC< %d.%x %u err %d ret %x %x\n", p ? p->p_pid : -1,
 		    (unsigned int)current_thread() & 0xffffff, code, error,
 		    ut->uu_rval[0], ut->uu_rval[1]);
@@ -200,7 +200,7 @@ unix_syscall(arm_saved_state_t *state)
 		thread_exception_return();
 		/*NOTREACHED*/
 	}
-	if (arm_systrace) {
+	if (arm_systrace_on(1)) {
 		trace_enter(p, code, (uint32_t *)ut->uu_arg, state->lr);
 		if (code == 37 || code == 328)	/* kill, __pthread_kill */
 			arm_trace_stack("SC!", state);

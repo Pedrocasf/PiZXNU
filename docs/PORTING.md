@@ -686,6 +686,8 @@ when phase 5 starts.
      HFS catalog nodes on the first real write to a volume.
    - Boot argument `systrace=1` logs every system call and user exception,
      `systrace=2` also Mach traps; `tools/systrace.py` adds the names.
+     `systrace_name=<program>` limits it to programs of that name, which
+     keeps the rest of iOS at its normal speed.
    - iOS chooses its settings by device, and a system image only has those of
      the device it was made for. The boot argument `iosdev=<board>,<model>`
      (`iosdev=N72DEV,iPod2,1` for the iPod touch 2G image) makes PiBoot put
@@ -710,8 +712,18 @@ when phase 5 starts.
    - **Passcode.** iOS asks a service named `AppleKeyStore` whether the
      device is locked and, if there is none, wants a passcode that nobody
      set. Ours (`iokit/Drivers/misc/drvPiKeyStore`) says that there is no
-     passcode and refuses everything about keys, so a passcode cannot be set
-     and nothing on the card is protected.
+     passcode, so a passcode cannot be set and nothing on the card is
+     protected. The keychain has it wrap (encrypt) the key of each item; ours
+     only marks the key, as a Pi has no secret to wrap it with. Whoever has
+     the card can read the keychain.
+   - **Entitlements.** Programs ask a service named
+     `AppleMobileFileIntegrity` what the code signature of another one allows
+     it to ask for. Ours (`iokit/Drivers/misc/drvPiFileIntegrity`) reads that
+     from the signature, which nobody checks. Without it, Safari cannot hand
+     a profile to `profiled`, among others.
+   - The folders of the data volume need the owners they have on an iPod:
+     `securityd` does not run as root. Cards made before this was right are
+     repaired with `make ios-repair-image` (`user/fixowners.c`).
    - configd needs `SystemPowerProfileOverrideDict` (or
      `SystemPowerProfiles`) on `IOPMrootDomain`: without them it changes a
      read-only dictionary and crashes. The platform expert publishes one with
@@ -772,6 +784,11 @@ when phase 5 starts.
      query ever leaves. The PC's router itself is IPv4 only.
    - After switching a kernel option (`xnu/bsd/conf/MASTER.arm`), build from
      scratch: neither the option's header nor the objects are always remade.
+   - iOS speaks TLS 1.0 at most; 11 of 14 well-known sites refused it.
+     `tools/pi_https.py` (`piload --net-https`) ends iOS's TLS connection on
+     the PC and makes a modern one to the server. It makes a certificate for
+     each server, signed by an authority of its own that iOS has to trust,
+     and leaves alone servers whose own certificate the PC does not accept.
    - Known gaps: some `sysctl` and `proc_info` requests return `ENOTSUP`.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
@@ -803,6 +820,11 @@ when phase 5 starts.
    - SpringBoard looks for a touch panel with usage page 13, usage 12, and
      wants a "hand" event with a "finger" event inside, positions from 0 to 1.
      Home and Power are the keys 0x40 and 0x30 of the consumer page.
+   - Keys typed on the PC arrive as a third service, a keyboard (usage page 1,
+     usage 6; keys are of page 7). It exists from the first key until
+     the touch window closes, as iOS hides its own keyboard meanwhile. iOS
+     takes it for a US keyboard, so the PC sends the keys that make the typed
+     character there; accents are Option and a letter.
    - A real iPod's touch panel driver sends raw frames that Apple's
      MultitouchHID plug-in turns into such events. We leave that out.
    iOS's other drivers need

@@ -93,6 +93,37 @@ def checksum(data):
     return 0xFFFF - rest if rest else 0
 
 
+TLS_ALERTS = {0: "close", 10: "unexpected message", 20: "bad record", 40: "handshake failure",
+              42: "bad certificate", 43: "unsupported certificate", 45: "certificate expired",
+              46: "certificate unknown", 48: "unknown authority", 70: "protocol version",
+              71: "insufficient security", 80: "internal error", 112: "unrecognized name"}
+
+
+def server_name(hello):
+    """What a TLS ClientHello asks for: (name or None, version, ciphers); or None."""
+    try:
+        if hello[0] != 22 or hello[5] != 1:
+            return None
+        version = struct.unpack(">H", hello[9:11])[0]
+        at = 43 + 1 + hello[43]
+        size = struct.unpack(">H", hello[at:at + 2])[0]
+        ciphers = struct.unpack(">%dH" % (size // 2), hello[at + 2:at + 2 + size])
+        at += 2 + size
+        at += 1 + hello[at]
+        name = None
+        end = at + 2 + struct.unpack(">H", hello[at:at + 2])[0] if at + 2 <= len(hello) else at
+        at += 2
+        while at + 4 <= end:
+            kind, size = struct.unpack(">HH", hello[at:at + 4])
+            if kind == 0:
+                length = struct.unpack(">H", hello[at + 7:at + 9])[0]
+                name = hello[at + 9:at + 9 + length].decode("ascii")
+            at += 4 + size
+        return name, version, ciphers
+    except (struct.error, IndexError, UnicodeDecodeError):
+        return None
+
+
 def name_server():
     try:
         with open("/etc/resolv.conf") as f:
@@ -105,23 +136,19 @@ def name_server():
     return None
 
 
-def echo_server():
-    """For user/systest.c: returns the port of a server that sends all back."""
-    def echo(s):
-        with s:
+def echo():
+    """For user/systest.c: a socket that sends all back."""
+    def work():
+        with theirs:
             try:
-                while data := s.recv(65536):
-                    s.sendall(data)
+                while data := theirs.recv(65536):
+                    theirs.sendall(data)
             except OSError:
                 pass
 
-    def serve():
-        while True:
-            threading.Thread(target=echo, args=(server.accept()[0],), daemon=True).start()
-
-    server = socket.create_server(("127.0.0.1", 0))
-    threading.Thread(target=serve, daemon=True).start()
-    return server.getsockname()[1]
+    ours, theirs = socket.socketpair()
+    threading.Thread(target=work, daemon=True).start()
+    return ours
 
 
 def allowed(address):
@@ -146,13 +173,16 @@ class Tcp:
         self.timer, self.wait, self.tries, self.dups = None, 0.3, 0, 0
         self.idle = time.monotonic()
         self.events = 0
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if key[1] == ROUTER:
+            self.sock = router.services[key[2]]()
+        elif key[2] == 443 and router.https:
+            self.sock = router.https.connect(socket.inet_ntoa(key[1]), 443)
+        else:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.sock.setblocking(False)
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         try:
-            if key[1] == ROUTER:
-                self.sock.connect(("127.0.0.1", router.services[key[2]]))
-            else:
+            if self.sock.family == socket.AF_INET:
+                self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 self.sock.connect((socket.inet_ntoa(key[1]), key[2]))
         except BlockingIOError:
             pass
@@ -227,6 +257,7 @@ class Tcp:
             if events & selectors.EVENT_READ:
                 data = self.sock.recv(65536)
                 if data:
+                    self.watch_tls("they", data)
                     self.to_pi += data
                 else:
                     self.host_eof = True
@@ -243,6 +274,18 @@ class Tcp:
         self.send(SYN | ACK, self.snd_una, options=struct.pack(">BBH", 2, 4, MSS))
         self.snd_nxt = (self.snd_una + 1) & 0xFFFFFFFF
         self.timer = time.monotonic() + self.wait
+
+    def watch_tls(self, who, data):
+        """For the log: what is asked for, and refusals."""
+        if self.key[2] != 443:
+            return
+        hello = server_name(data)
+        if hello:
+            self.router.log("tls %s, version %x, ciphers %s" % (
+                hello[0], hello[1], " ".join("%04x" % c for c in hello[2])))
+        elif len(data) == 7 and data[0] == 21 and data[6]:
+            self.router.log("tls %s: %s said no, %s" % (
+                socket.inet_ntoa(self.key[1]), who, TLS_ALERTS.get(data[6], data[6])))
 
     def flush(self):
         """Pass on what the Pi sent; raises OSError."""
@@ -291,6 +334,7 @@ class Tcp:
                     room = max(0, WINDOW - len(self.to_host))
                     if len(data) > room:
                         data, flags = data[:room], flags & ~FIN
+                    self.watch_tls("iOS", data)
                     self.to_host += data
                     self.rcv_nxt = (self.rcv_nxt + len(data)) & 0xFFFFFFFF
                     if flags & FIN and not self.pi_eof:
@@ -375,8 +419,13 @@ class Udp:
 class Router:
     """send(frame) sends an Ethernet frame to the Pi; log(text) may be None."""
 
-    def __init__(self, send, log=None, services=None):
-        self.services = services or {}  # the router's own ports, for tests
+    def __init__(self, send, log=None, services=None, https=None):
+        """services: for a port of the router's own, what makes a socket;
+        https: pi_https.Https()."""
+        self.services = dict(services or {})
+        self.https = https
+        if https:
+            self.services[80] = https.home
         self.send_frame, self.log = send, log or (lambda text: None)
         self.selector = selectors.DefaultSelector()
         self.tcp, self.udp = {}, {}
@@ -471,7 +520,22 @@ class Router:
             reply = b"\0\0\0\0" + body[4:]
             self.send_ip(1, ROUTER, reply[:2] + struct.pack(">H", checksum(reply)) + reply[4:])
 
+    def own_name(self, key, query):
+        """Answer a question about http://pi.home, if this is one."""
+        labels = self.labels(query[12:])
+        if not self.https or b".".join(labels).lower() != b"pi.home":
+            return False
+        end = 12 + sum(len(x) + 1 for x in labels) + 5
+        address = query[end - 4:end] == b"\0\1\0\1"
+        reply = query[:2] + struct.pack(">HHHHH", 0x8580, 1, address, 0, 0) + query[12:end]
+        if address:
+            reply += b"\xc0\x0c\0\1\0\1" + struct.pack(">IH", 60, 4) + ROUTER
+        self.send_udp(ROUTER, 53, key[0], reply)
+        return True
+
     def udp_out(self, key, data):
+        if key[1:] == (ROUTER, 53) and self.own_name(key, data):
+            return
         flow = self.udp.get(key)
         if flow is None:
             _, target, port = key

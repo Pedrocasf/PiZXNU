@@ -242,10 +242,59 @@ function Touch-Command($letter, $panel, $e) {
     $y = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $e.Y / $panel.ClientSize.Height)))
     return ("{0}{1}{2:x4}{3:x4}" -f [char]0x10, $letter, $x, $y)
 }
+# The keyboard: what is typed in the window, as the keys of the US keyboard that
+# iOS takes it for, whatever the layout here. tools/pi_input.py does the same.
+$keyPlain = "abcdefghijklmnopqrstuvwxyz1234567890`n`0`0`t -=[]\`0;'``,./"
+$keyShifted = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()`0`0`0`0`0_+{}|`0:`"~<>?"
+$keyNames = @{ Return = 0x28; Escape = 0x29; Back = 0x2A; Tab = 0x2B; Delete = 0x4C
+    Right = 0x4F; Left = 0x50; Down = 0x51; Up = 0x52 }
+$keyAccents = @{ 0x301 = 'e'; 0x300 = '`'; 0x302 = 'i'; 0x303 = 'n'; 0x308 = 'u' }
+$script:keyUsed = $false
+function Key-Hit([int]$usage, [int[]]$modifiers = @()) {
+    $script:keyUsed = $true
+    $all = @($modifiers | ForEach-Object { "{0:x4}1" -f $_ }) + ("{0:x4}1" -f $usage) + ("{0:x4}0" -f $usage)
+    for ($i = $modifiers.Length - 1; $i -ge 0; $i--) { $all += "{0:x4}0" -f $modifiers[$i] }
+    return -join ($all | ForEach-Object { [char]0x10 + "h" + $_ })
+}
+function Key-Character([char]$c) {
+    if ([int]$c -lt 32) { return "" }
+    $at = $keyPlain.IndexOf($c)
+    if ($at -ge 0) { return (Key-Hit (4 + $at)) }
+    $at = $keyShifted.IndexOf($c)
+    if ($at -ge 0) { return (Key-Hit (4 + $at) 0xE1) }
+    if ([int]$c -eq 0xE7) { return (Key-Hit 6 0xE2) }
+    if ([int]$c -eq 0xC7) { return (Key-Hit 6 0xE2, 0xE1) }
+    $parts = ([string]$c).Normalize([System.Text.NormalizationForm]::FormD)
+    if ($parts.Length -eq 2 -and $keyAccents.ContainsKey([int]$parts[1])) {
+        return (Key-Hit (4 + $keyPlain.IndexOf($keyAccents[[int]$parts[1]])) 0xE2) + (Key-Character $parts[0])
+    }
+    return ""       # iOS's keyboard has no such key
+}
+# Keys that are no characters, and Ctrl with a letter, which is Command on iOS.
+function Key-Special($e) {
+    $name = [string]$e.KeyCode
+    if ($e.Control -and -not $e.Alt -and $name -match '^[A-Z]$') {
+        return (Key-Hit (4 + $keyPlain.IndexOf($name.ToLower())) 0xE3)
+    }
+    if ($e.Alt -or -not $keyNames.ContainsKey($name)) { return "" }
+    $modifiers = @()
+    if ($e.Shift) { $modifiers += 0xE1 }
+    if ($e.Control) { $modifiers += 0xE3 }
+    return (Key-Hit $keyNames[$name] $modifiers)
+}
+
 if ($Touch) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $script:form = New-Object System.Windows.Forms.Form
-    $script:form.Text = "PiZXNU touch"
+    $script:form.Text = "PiZXNU touch and keyboard"
+    $script:form.KeyPreview = $true
+    $script:form.Add_KeyDown({ param($s, $e)
+        $keys = Key-Special $e
+        if ($keys) { $script:touchOut.Enqueue($keys); $e.Handled = $true; $e.SuppressKeyPress = $true } })
+    $script:form.Add_KeyPress({ param($s, $e)
+        $keys = Key-Character $e.KeyChar
+        if ($keys) { $script:touchOut.Enqueue($keys) }
+        $e.Handled = $true })
     $script:form.FormBorderStyle = "FixedSingle"
     $script:form.MaximizeBox = $false
     $script:form.ClientSize = New-Object System.Drawing.Size 480, 770
@@ -267,10 +316,13 @@ if ($Touch) {
         $button.SetBounds($left, 724, 120, 42); $left += 120
         $button.Add_MouseDown({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "1") })
         $button.Add_MouseUp({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "0") })
+        # Or the window would keep the arrows, Tab and Enter to itself.
+        $button.TabStop = $false
+        $button.Add_PreviewKeyDown({ param($s, $e) $e.IsInputKey = $true })
         $script:form.Controls.Add($button)
     }
     $script:form.Show()
-    Note "touch window open; closing it quits"
+    Note "touch window open, type there too; closing it quits"
 }
 # With -Relay this only moves bytes. What comes from the relay is in pieces, each
 # with its length before it, that may not be broken up.
@@ -335,7 +387,11 @@ try {
             } else { $null = Read-Pi $(if ($Touch -or $sendNext -lt $sendAt.Count) { 10 } else { 50 }) }
             if ($script:form) {
                 [System.Windows.Forms.Application]::DoEvents()
-                if (-not $script:form.Visible) { break }
+                if (-not $script:form.Visible) {
+                    # Unplug the keyboard, so that iOS shows its own again.
+                    if ($script:keyUsed) { $script:sp.Write([char]0x10 + "h00000") }
+                    break
+                }
                 while ($script:touchOut.Count) { $script:sp.Write($script:touchOut.Dequeue()) }
                 if ($script:touchMove) { $script:sp.Write($script:touchMove); $script:touchMove = $null }
             }

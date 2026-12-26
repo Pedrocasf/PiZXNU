@@ -142,7 +142,10 @@ enum {
 	CSMAGIC_EMBEDDED_SIGNATURE_OLD = 0xfade0b02,	/* XXX */
 	CSMAGIC_DETACHED_SIGNATURE = 0xfade0cc1, /* multi-arch collection of embedded signatures */
 	
+	CSMAGIC_ENTITLEMENTS = 0xfade7171,		/* property list, as text */
+
 	CSSLOT_CODEDIRECTORY = 0,				/* slot index for CodeDirectory */
+	CSSLOT_ENTITLEMENTS = 5,
 };
 
 static const uint32_t supportsScatter = 0x20100;	// first version to support scatter option
@@ -2820,3 +2823,59 @@ ubc_cs_getcdhash(
 
 	return ret;
 }
+
+#if defined(__arm__)
+/*
+ * PiZXNU: copies the entitlements in a process's code signature, a property
+ * list as text. Returns their size, 0 if there are none, or -1.
+ */
+int
+proc_copy_entitlements(int pid, char *text, size_t size)
+{
+	proc_t p = proc_find(pid);
+	struct cs_blob *blob;
+	int result = 0;
+
+	if (p == PROC_NULL)
+		return -1;
+	/* The process holds a reference on its p_textvp, and we on it. */
+	blob = p->p_textvp != NULLVP ? ubc_get_cs_blobs(p->p_textvp) : NULL;
+	while (blob != NULL && blob->csb_base_offset != p->p_textoff)
+		blob = blob->csb_next;
+	if (blob != NULL) {
+		char *base = (char *)blob->csb_mem_kaddr;
+		const CS_SuperBlob *super = (const CS_SuperBlob *)base;
+		size_t limit = blob->csb_mem_size, offset, length;
+		uint32_t i, count, head[2];
+
+		count = 0;
+		if (limit >= sizeof(*super) &&
+		    ntohl(super->magic) == CSMAGIC_EMBEDDED_SIGNATURE)
+			count = ntohl(super->count);
+		if (count > (limit - sizeof(*super)) / sizeof(CS_BlobIndex))
+			count = 0;
+		for (i = 0; i < count; i++) {
+			if (ntohl(super->index[i].type) != CSSLOT_ENTITLEMENTS)
+				continue;
+			offset = ntohl(super->index[i].offset);
+			if (offset > limit || limit - offset < sizeof(head))
+				break;
+			bcopy(base + offset, head, sizeof(head));
+			length = ntohl(head[1]);
+			if (ntohl(head[0]) != CSMAGIC_ENTITLEMENTS ||
+			    length < sizeof(head) || length > limit - offset)
+				break;
+			length -= sizeof(head);
+			if (length > size) {
+				result = -1;
+				break;
+			}
+			bcopy(base + offset + sizeof(head), text, length);
+			result = (int)length;
+			break;
+		}
+	}
+	proc_rele(p);
+	return result;
+}
+#endif /* __arm__ */
