@@ -179,6 +179,7 @@ __asm__(
 #define SYS_psynch_cvwait 305
 #define SYS_semwait_signal 334
 
+#define SYS_stack_snapshot 365
 #define SYS_pid_hibernate 434
 #define SYS_pid_shutdown_sockets 435
 
@@ -186,6 +187,7 @@ __asm__(
 #define ESRCH		3
 #define EBADF		9
 #define EFAULT		14
+#define ENOTSUP		45
 #define ETIMEDOUT	60
 #define SIGILL		4
 #define SIGTRAP		5
@@ -1025,6 +1027,8 @@ test_display(void)
 	    "memory entry without a parent");
 
 	check(call1(SYS_pid_hibernate, -1) == 0, "pid_hibernate");
+	check(call3(SYS_stack_snapshot, -1, (u32)big_msg, 4096) == ENOTSUP,
+	    "stack_snapshot is declined");
 	check(call2(SYS_pid_shutdown_sockets, 99999, 2) == ESRCH,
 	    "pid_shutdown_sockets of nobody");
 

@@ -1707,6 +1707,15 @@ stack_snapshot(struct proc *p, register struct stack_snapshot_args *uap, int32_t
 
 	if ((error = suser(kauth_cred_get(), &p->p_acflag)))
                 return(error);
+#if defined(__arm__)
+	/*
+	 * This takes a debugger, reached by a breakpoint, and there is none:
+	 * the breakpoint would stop the system. iOS asks when it reports a
+	 * program that hangs.
+	 */
+	*retval = -1;
+	return ENOTSUP;
+#endif
 
 	return stack_snapshot2(uap->pid, uap->tracebuf, uap->tracebuf_size,
 	    uap->flags, uap->dispatch_offset, retval);

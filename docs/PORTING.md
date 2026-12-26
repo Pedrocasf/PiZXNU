@@ -345,7 +345,7 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 116 checks of
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 117 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, compressed files, faults, VFP,
    signal handlers, the commpage, the display, the touch panel, sound, the battery, the clock and the network. All
    passed on a real Pi Zero v1.3 the same day. To test touch there, send
@@ -775,6 +775,15 @@ when phase 5 starts.
      (`pexpert/arm/console_net.h`), about 500 KB/s in each direction at once.
      The USB controller and the UART now raise interrupts; the 100 Hz poll
      stays for when they don't.
+     Under QEMU the console is the UART, and about 50 KB/s is all it does.
+   - Only one thread may take the frames that came in (`fReceiveLock`): a
+     thread call can start again while its last run waits for memory. With
+     two, the count of frames ran away, and the kernel used up all of its
+     network packets (every thread then waits in `mbuf_slab_alloc`; iOS
+     stands still with a black screen) or read past the end of the frames.
+     `tools/piload --attach --status 4` shows such waits on a running board.
+   - iOS asks for `stack_snapshot` when it reports a program that hangs. That
+     call needs a debugger, so on ARM it returns `ENOTSUP`.
    - `PiNetwork` is `en0`. iOS's configd finds it in the I/O registry as an
      `IOEthernetInterface` with a unit number, and sets it up with DHCP by
      itself. It needs `IONetworkStack` to exist, too. The driver waits for the
