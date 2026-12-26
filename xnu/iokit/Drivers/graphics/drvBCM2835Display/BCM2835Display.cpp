@@ -133,9 +133,11 @@ private:
 	volatile int		fWanted;
 	volatile bool		fWantAll;
 	bool			fCopying;	/* the rest is under fLock */
-	uint16_t		*fCopy;
+	uint16_t		*fCopy;		/* the newest picture */
 	uint32_t		fChanged[TILE_ROWS];	/* a bit for each tile */
-	uint32_t		fNextTile;
+	/* The thread's own: the picture it is sending. */
+	uint16_t		*fSent;
+	uint32_t		fToSend[TILE_ROWS];
 	uint8_t			*fPart, *fTiles;
 	z_stream		fPacker;
 
@@ -806,12 +808,14 @@ AppleM2CLCD::startCopying(void)
 	if (fCopy == NULL) {
 		uint16_t *copy = (uint16_t *)IOMalloc(COPY_BYTES);
 
+		if (fSent == NULL)
+			fSent = (uint16_t *)IOMalloc(COPY_BYTES);
 		if (fPart == NULL)
 			fPart = (uint8_t *)IOMalloc(PE_ARM_SCREEN_MAX);
 		if (fTiles == NULL)
 			fTiles = (uint8_t *)IOMalloc(PE_ARM_SCREEN_TILES *
 			    TILE_BYTES);
-		if (copy != NULL && fPart != NULL && fTiles != NULL) {
+		if (copy != NULL && fSent != NULL && fPart != NULL && fTiles != NULL) {
 			fPacker.zalloc = packer_alloc;
 			fPacker.zfree = packer_free;
 			/* Raw, fast, and with little memory. */
@@ -831,29 +835,33 @@ AppleM2CLCD::startCopying(void)
 	draw();
 	for (uint32_t i = 0; i < TILE_ROWS; i++)
 		fChanged[i] = (1u << TILE_COLUMNS) - 1;
-	fNextTile = 0;
 	return true;
 }
 
 /*
- * Puts the next tiles that changed into fPart and fTiles. Goes on where it
- * stopped, or a picture that moves would keep what is below it from its turn.
+ * Puts the next tiles into fPart and fTiles. All tiles of one picture go out
+ * before a newer one is looked at, or the PC would see half of each.
  */
 uint32_t
 AppleM2CLCD::takeTiles(void)
 {
-	uint32_t count = 0, tile = fNextTile;
+	uint32_t count = 0, more = 0;
 	uint8_t *to = fTiles;
 
-	for (uint32_t n = 0; n < TILE_ROWS * TILE_COLUMNS &&
-	    count < PE_ARM_SCREEN_TILES; n++) {
+	for (uint32_t tile = 0; tile < TILE_ROWS * TILE_COLUMNS; tile++) {
 		uint32_t row = tile / TILE_COLUMNS, column = tile % TILE_COLUMNS;
 
-		if (fChanged[row] & (1u << column)) {
-			const uint16_t *from = fCopy +
+		if (!(fToSend[row] & (1u << column)))
+			continue;
+		if (count == PE_ARM_SCREEN_TILES) {
+			more = PE_ARM_SCREEN_MORE;
+			break;
+		}
+		{
+			const uint16_t *from = fSent +
 			    row * TILE * SCREEN_WIDTH + column * TILE;
 
-			fChanged[row] &= ~(1u << column);
+			fToSend[row] &= ~(1u << column);
 			for (uint32_t y = 0; y < TILE; y++) {
 				bcopy(from + y * SCREEN_WIDTH, to, TILE * 2);
 				to += TILE * 2;
@@ -862,18 +870,17 @@ AppleM2CLCD::takeTiles(void)
 			fPart[3 + count * 2] = (uint8_t)(tile >> 8);
 			count++;
 		}
-		if (++tile == TILE_ROWS * TILE_COLUMNS)
-			tile = 0;
 	}
-	fNextTile = tile;
 	fPart[0] = (uint8_t)count;
-	fPart[1] = 0;
+	fPart[1] = (uint8_t)(more >> 8);
 	return count;
 }
 
 void
 AppleM2CLCD::sendCopies(void)
 {
+	bool more = false;
+
 	for (;;) {
 		uint32_t count = 0, length;
 
@@ -884,9 +891,16 @@ AppleM2CLCD::sendCopies(void)
 			fWantAll = false;
 			if (!startCopying())
 				fWanted = 0;
+			more = false;
+		}
+		if (fCopying && !more) {
+			bcopy(fCopy, fSent, COPY_BYTES);
+			bcopy(fChanged, fToSend, sizeof(fToSend));
+			bzero(fChanged, sizeof(fChanged));
 		}
 		if (fCopying)
 			count = takeTiles();
+		more = count != 0 && (fPart[1] & (PE_ARM_SCREEN_MORE >> 8));
 		if (count == 0) {
 			assert_wait((event_t)&fWanted, THREAD_UNINT);
 			IOLockUnlock(fLock);

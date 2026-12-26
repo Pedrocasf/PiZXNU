@@ -788,8 +788,9 @@ when phase 5 starts.
      asks for it, `AppleM2CLCD` keeps a copy of the picture with 16 bits a
      pixel and marks the 16x16 tiles that changed; a thread packs them with
      the kernel's own deflate and sends 32 at a time, never more than 8 KB
-     ahead, so that the network gets its turn. Slow links skip pictures, not
-     parts of them. `tools/pi_screen.cs` draws it for `--touch`, and
+     ahead, so that the network gets its turn. All of a picture goes out
+     before a newer one is looked at, and the PC shows it once it is complete:
+     about 10 to 16 a second on a Pi Zero while everything moves (2026-12-26). `tools/pi_screen.cs` draws it for `--touch`, and
      `tools/piload --screen FILE.png` keeps it in a file (`IOS_PICTURE` for
      `boot/qemu-ios.sh`), where it is the same as the HDMI picture.
    - `PiNetwork` is `en0`. iOS's configd finds it in the I/O registry as an

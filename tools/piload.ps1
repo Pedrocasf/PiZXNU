@@ -137,7 +137,7 @@ function Read-Pi([int]$ms) {
             }
             if ($lines.Count) { return $lines }
         } else {
-            Start-Sleep -Milliseconds 10
+            [System.Threading.Thread]::Sleep($(if ($script:screen) { 1 } else { 10 }))
         }
     } while ((Get-Date) -lt $end)
     return $lines

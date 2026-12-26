@@ -29,11 +29,12 @@ class Screen:
         """Take one part; false if it is damaged."""
         try:
             count = struct.unpack_from("<H", part)[0]
+            more, count = count & 0x8000, count & 0x7FFF
             tiles = struct.unpack_from("<%dH" % count, part, 2)
             unpacker = zlib.decompressobj(-15)
             data = unpacker.decompress(part[2 + 2 * count:], count * TILE_BYTES + 1)
         except (struct.error, zlib.error):
-            data, count, tiles = b"", 1, ()
+            data, count, tiles, more = b"", 1, (), 0
         if len(data) != count * TILE_BYTES or any(t >= TILES for t in tiles):
             self.bad += 1
             return False
@@ -46,7 +47,7 @@ class Screen:
                 at += TILE * 2
         self.parts += 1
         self.bytes += len(part)
-        self.changed = True
+        self.changed = not more         # only whole pictures are shown
         return True
 
     def rgb(self):

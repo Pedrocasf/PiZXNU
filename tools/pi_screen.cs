@@ -17,10 +17,11 @@ public class PiScreen : Control {
     static readonly uint[] table = MakeTable();
 
     readonly Bitmap picture = new Bitmap(W, H, PixelFormat.Format16bppRgb565);
+    readonly Bitmap shown = new Bitmap(W, H, PixelFormat.Format16bppRgb565);
     byte[] buf = new byte[65536];
     int have;
     DateTime since;
-    public int Parts;           // 0: this kernel sends no picture
+    public int Pictures;        // 0: this kernel sends none
     public bool NeedAll = true; // ask the Pi for all of it
 
     public PiScreen() {
@@ -90,7 +91,8 @@ public class PiScreen : Control {
     }
 
     bool Take(int at, int size) {
-        int count = buf[at] | buf[at + 1] << 8;
+        int count = buf[at] | (buf[at + 1] & 0x7F) << 8;
+        bool more = (buf[at + 1] & 0x80) != 0;  // of the same picture: do not show it yet
         if (count == 0 || count > Tiles || 2 + 2 * count > size) return false;
         byte[] pixels = new byte[count * TileBytes];
         try {
@@ -111,21 +113,26 @@ public class PiScreen : Control {
                     (tile / Columns * Tile + y) * bits.Stride + tile % Columns * Tile * 2), Tile * 2);
         }
         picture.UnlockBits(bits);
-        Parts++;
+        if (more) return true;
+        Pictures++;
+        using (Graphics g = Graphics.FromImage(shown)) {
+            g.CompositingMode = CompositingMode.SourceCopy;
+            g.DrawImageUnscaled(picture, 0, 0);
+        }
         Invalidate();
         return true;
     }
 
-    public void Save(string path) { picture.Save(path, ImageFormat.Png); }
+    public void Save(string path) { shown.Save(path, ImageFormat.Png); }
 
     protected override void OnPaint(PaintEventArgs e) {
-        if (Parts == 0) { e.Graphics.Clear(BackColor); return; }
+        if (Pictures == 0) { e.Graphics.Clear(BackColor); return; }
         e.Graphics.CompositingMode = CompositingMode.SourceCopy;
         e.Graphics.InterpolationMode = InterpolationMode.HighQualityBilinear;
         e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
         using (ImageAttributes edge = new ImageAttributes()) {
             edge.SetWrapMode(WrapMode.TileFlipXY);
-            e.Graphics.DrawImage(picture, ClientRectangle, 0, 0, W, H, GraphicsUnit.Pixel, edge);
+            e.Graphics.DrawImage(shown, ClientRectangle, 0, 0, W, H, GraphicsUnit.Pixel, edge);
         }
     }
 }
