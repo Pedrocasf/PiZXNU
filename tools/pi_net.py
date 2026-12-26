@@ -151,6 +151,52 @@ def echo():
     return ours
 
 
+def web(hosts, log):
+    """For the router's port 80: one request, one answer, from hosts[name]:
+    page(method, path, body) returns (status, type, contents)."""
+    def read(pi):
+        head = b""
+        while b"\r\n\r\n" not in head:
+            data = pi.recv(65536)
+            if not data or len(head) > 65536:
+                return None
+            head += data
+        head, _, body = head.partition(b"\r\n\r\n")
+        first, *lines = head.decode("latin-1").split("\r\n")
+        fields = {k.strip().lower(): v.strip() for k, _, v in (x.partition(":") for x in lines)}
+        size = int(fields.get("content-length", 0))
+        if not 0 <= size <= 65536:
+            return None
+        while len(body) < size:
+            data = pi.recv(65536)
+            if not data:
+                return None
+            body += data
+        words = first.split(" ")
+        host = fields.get("host", "").split(":")[0].lower()
+        return host, words[0], words[1] if len(words) > 1 else "", body[:size]
+
+    def work():
+        with theirs:
+            try:
+                theirs.settimeout(30)
+                asked = read(theirs)
+                if asked is None:
+                    return
+                page = hosts.get(asked[0])
+                status, kind, body = page(*asked[1:]) if page else \
+                    ("404 Not Found", "text/plain", b"Not here\n")
+                theirs.sendall(("HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
+                                "Cache-Control: no-store\r\nConnection: close\r\n\r\n" %
+                                (status, kind, len(body))).encode("ascii") + body)
+            except (OSError, ValueError) as e:
+                log("web: %s" % e)
+
+    ours, theirs = socket.socketpair()
+    threading.Thread(target=work, daemon=True).start()
+    return ours
+
+
 def allowed(address):
     a = ipaddress.ip_address(address)
     return not (a.is_loopback or a.is_multicast or a.is_link_local or
@@ -171,6 +217,7 @@ class Tcp:
         self.host_eof = self.fin_sent = self.fin_acked = False
         self.pi_eof = self.host_shut = False
         self.timer, self.wait, self.tries, self.dups = None, 0.3, 0, 0
+        self.recover = None             # what was sent when one got lost
         self.idle = time.monotonic()
         self.events = 0
         if key[1] == ROUTER:
@@ -321,10 +368,16 @@ class Tcp:
             if acked > in_flight:       # sent before a retransmission
                 self.snd_nxt = ack
             self.timer, self.wait, self.tries, self.dups = None, 0.3, 0, 0
+            if self.recover is not None:
+                if 0 < (self.recover - ack) & 0xFFFFFFFF < 0x80000000:
+                    self.resend()       # the next one is missing too
+                else:
+                    self.recover = None
         elif flags & ACK and acked == 0 and in_flight and not data and window == self.window:
             self.dups += 1
-            if self.dups == 3:
-                self.again()
+            if self.dups == 3 and self.recover is None:
+                self.recover = self.snd_nxt
+                self.resend()
         self.window = window
         try:
             if data or flags & FIN:
@@ -354,9 +407,21 @@ class Tcp:
             return
         self.watch()
 
+    def resend(self):
+        """
+        One segment only, and once for all that is on its way: the Pi also
+        repeats itself when nothing is lost, and more copies would make it
+        do so again.
+        """
+        sent = min((self.snd_nxt - self.snd_una) & 0xFFFFFFFF, len(self.to_pi), MSS)
+        if sent:
+            self.send(ACK, self.snd_una, bytes(self.to_pi[:sent]))
+        elif self.fin_sent and not self.fin_acked:
+            self.send(FIN | ACK, self.snd_una)
+
     def again(self):
         """Go back to what the Pi has confirmed."""
-        self.snd_nxt = self.snd_una
+        self.snd_nxt, self.recover = self.snd_una, None
         if self.fin_sent and not self.fin_acked:
             self.fin_sent = False
         self.timer = None
@@ -419,14 +484,15 @@ class Udp:
 class Router:
     """send(frame) sends an Ethernet frame to the Pi; log(text) may be None."""
 
-    def __init__(self, send, log=None, services=None, https=None):
+    def __init__(self, send, log=None, services=None, https=None, hosts=None):
         """services: for a port of the router's own, what makes a socket;
-        https: pi_https.Https()."""
+        https: pi_https.Https(); hosts: names that are this router's own, and
+        what makes their web pages."""
         self.services = dict(services or {})
-        self.https = https
-        if https:
-            self.services[80] = https.home
+        self.https, self.hosts = https, dict(hosts or {})
         self.send_frame, self.log = send, log or (lambda text: None)
+        if self.hosts:
+            self.services[80] = lambda: web(self.hosts, self.log)
         self.selector = selectors.DefaultSelector()
         self.tcp, self.udp = {}, {}
         self.dns = name_server()
@@ -521,9 +587,9 @@ class Router:
             self.send_ip(1, ROUTER, reply[:2] + struct.pack(">H", checksum(reply)) + reply[4:])
 
     def own_name(self, key, query):
-        """Answer a question about http://pi.home, if this is one."""
+        """Answer a question about a name of the router's own, if this is one."""
         labels = self.labels(query[12:])
-        if not self.https or b".".join(labels).lower() != b"pi.home":
+        if b".".join(labels).lower().decode("latin-1") not in self.hosts:
             return False
         end = 12 + sum(len(x) + 1 for x in labels) + 5
         address = query[end - 4:end] == b"\0\1\0\1"

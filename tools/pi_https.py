@@ -239,24 +239,10 @@ class Https:
             self.log("https %s: left to iOS (%s)" % (name, getattr(e, "verify_message", None) or e))
             return None
 
-    def home(self):
-        return self.start(self.home_page)
-
-    def home_page(self, pi):
-        """http://pi.home: one request, one answer."""
-        pi.settimeout(30)
-        request = b""
-        while b"\r\n\r\n" not in request and len(request) < 65536:
-            data = pi.recv(4096)
-            if not data:
-                return
-            request += data
-        path = request.split(b" ", 2)[1] if request.count(b" ") > 1 else b""
-        status, kind, body = "200 OK", "text/html; charset=utf-8", PAGE
-        if path == b"/PiZXNU.mobileconfig":
-            kind, body = "application/x-apple-aspen-config", self.authority.profile()
-        elif path != b"/":
-            status, kind, body = "404 Not Found", "text/plain", b"Not here\n"
-        pi.sendall(("HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %d\r\n"
-                    "Cache-Control: no-store\r\nConnection: close\r\n\r\n" %
-                    (status, kind, len(body))).encode("ascii") + body)
+    def page(self, method, path, body):
+        """http://pi.home: (status, type, contents)."""
+        if path == "/PiZXNU.mobileconfig":
+            return "200 OK", "application/x-apple-aspen-config", self.authority.profile()
+        if path == "/":
+            return "200 OK", "text/html; charset=utf-8", PAGE
+        return "404 Not Found", "text/plain", b"Not here\n"

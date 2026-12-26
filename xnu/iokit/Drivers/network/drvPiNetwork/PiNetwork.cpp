@@ -98,7 +98,7 @@ private:
 	int			fShown;		/* and what the stack knows */
 	uint32_t		fDropped;
 	thread_call_t		fReceiveCall, fSendCall;
-	IOLock *		fSendLock;
+	IOLock *		fSendLock, *fReceiveLock;
 	mbuf_t			fFirst, fLast;
 	uint32_t		fWaiting;
 	uint8_t			fSendFrame[PE_ARM_NET_FRAME_MAX];
@@ -107,6 +107,7 @@ private:
 	bool			publish(void);
 	void			sendWaiting(void);
 	void			showLink(void);
+	void			receiveWaiting(void);
 
 	static void		linkChanged(void *self, int up);
 	static void		frameArrived(void *self, const uint8_t *frame,
@@ -168,10 +169,11 @@ PiNetwork::start(IOService *provider)
 		return false;
 	fSlots = (Slot *)IOMalloc(RECEIVE_SLOTS * sizeof(Slot));
 	fSendLock = IOLockAlloc();
+	fReceiveLock = IOLockAlloc();
 	fReceiveCall = thread_call_allocate(receive, this);
 	fSendCall = thread_call_allocate(sendAgain, this);
-	if (fSlots == NULL || fSendLock == NULL || fReceiveCall == NULL ||
-	    fSendCall == NULL || !attachInterface() || !publish()) {
+	if (fSlots == NULL || fSendLock == NULL || fReceiveLock == NULL ||
+	    fReceiveCall == NULL || fSendCall == NULL || !attachInterface() || !publish()) {
 		IOLog("PiNetwork: no network interface\n");
 		return false;
 	}
@@ -325,34 +327,56 @@ PiNetwork::showLink(void)
 	ifnet_event(fInterface, &event.header);
 }
 
+/*
+ * One of these can start while the last is still at work, as that may wait
+ * for memory. Only one may take frames out: with two, fTail gets past fHead,
+ * and the loop goes on until the kernel has no packet left. The other leaves
+ * its frame to the first, which looks again after it has let go.
+ */
 void
 PiNetwork::receive(thread_call_param_t self, thread_call_param_t)
 {
 	PiNetwork *me = (PiNetwork *)self;
+
+	do {
+		if (!IOLockTryLock(me->fReceiveLock))
+			return;
+		me->showLink();
+		me->receiveWaiting();
+		IOLockUnlock(me->fReceiveLock);
+	} while (me->fTail != me->fHead || me->fUp != me->fShown);
+}
+
+void
+PiNetwork::receiveWaiting(void)
+{
 	struct ifnet_stat_increment_param stats;
 	mbuf_t first = NULL, last = NULL, packet;
 
-	me->showLink();
 	bzero(&stats, sizeof(stats));
-	while (me->fTail != me->fHead) {
-		Slot *slot = &me->fSlots[me->fTail % RECEIVE_SLOTS];
+	while (fTail != fHead) {
+		Slot *slot = &fSlots[fTail % RECEIVE_SLOTS];
 		uint32_t length = slot->length;
 		uint8_t *data;
 
+		/* Don't wait for a packet while holding some. */
 		packet = NULL;
-		if (mbuf_getpacket(MBUF_WAITOK, &packet) != 0) {
+		if (mbuf_getpacket(first ? MBUF_DONTWAIT : MBUF_WAITOK,
+		    &packet) != 0) {
+			if (first)
+				break;		/* receive() goes on */
 			stats.errors_in++;
-			me->fTail++;
+			fTail++;
 			continue;
 		}
 		/* Two bytes further, the IP header is aligned. */
 		data = (uint8_t *)mbuf_data(packet) + 2;
 		bcopy(slot->frame, data, length);
-		me->fTail++;
+		fTail++;
 		mbuf_setdata(packet, data, length);
 		mbuf_pkthdr_setlen(packet, length);
-		mbuf_pkthdr_setrcvif(packet, me->fInterface);
-		bpf_tap_in(me->fInterface, DLT_EN10MB, packet, NULL, 0);
+		mbuf_pkthdr_setrcvif(packet, fInterface);
+		bpf_tap_in(fInterface, DLT_EN10MB, packet, NULL, 0);
 		mbuf_pkthdr_setheader(packet, data);
 		mbuf_setdata(packet, data + HEADER, length - HEADER);
 		mbuf_pkthdr_setlen(packet, length - HEADER);
@@ -365,7 +389,7 @@ PiNetwork::receive(thread_call_param_t self, thread_call_param_t)
 		stats.bytes_in += length;
 	}
 	if (first)
-		ifnet_input(me->fInterface, first, &stats);
+		ifnet_input(fInterface, first, &stats);
 }
 
 errno_t
