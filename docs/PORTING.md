@@ -854,6 +854,38 @@ when phase 5 starts.
      character there; accents are Option and a letter.
    - A real iPod's touch panel driver sends raw frames that Apple's
      MultitouchHID plug-in turns into such events. We leave that out.
+   - **3D** (`iokit/Drivers/graphics/drvBCM2835V3D`), begun 2026-12-26. The
+     goal is OpenGL ES 2.0 for iOS on the Pi's own 3D unit. So far the driver
+     turns the unit on (the firmware's mailbox does it: "enable QPU") and,
+     with the boot argument `v3dtest=1`, draws a triangle in memory, checks
+     it and prints it. On a Pi Zero: 250 MHz, 3 slices of 4 processors, 320x480
+     in 0.23 ms. QEMU has no such unit; there the driver leaves again.
+   - How iOS 4.2.1 finds its OpenGL ES. `OpenGLES.framework` only hands each
+     `gl` function on, through a table in the current context. For the table
+     it knows two kinds of engine:
+     - `GLEngine.bundle/GLEngine` in the framework's folder, which this iPod's
+       iOS does not have, but looks for first. It must export
+       `gliInitializeLibrary` and 18 more functions (`gliChoosePixelFormat`,
+       `gliCreateContextWithShared`, `gliBindViewES`, `gliPresentViewES`
+       ...), and is used if it offers a pixel format with the flag 0x100.
+     - `MBXGLEngine.bundle`, for the iPod's own chip, if there is a service
+       `AppleMBXDevice`. It has OpenGL ES 1.1 only.
+   - The plan: give iOS the missing `GLEngine.bundle`, a program of our own.
+     None of Apple's files has to change. If it is there it serves both
+     versions of OpenGL ES, so it needs 1.1 as well.
+     1. *Kernel*: contiguous memory that programs can map, drawing jobs, and
+        waiting for them. V3D has no MMU and could read or overwrite
+        everything, so the kernel must check each command and shader first.
+        Linux's checks (`vc4_validate*.c`, MIT licence) can be ported.
+     2. *Engine*: Mesa's OpenGL ES, shader compiler and `vc4` driver (MIT
+        licence), built for ARMv6 iOS, on top of those calls.
+     3. *Bundle*: the `gli` functions, filling the context's table with
+        Mesa's functions and presenting pictures as IOSurfaces.
+     4. The bundle goes onto the card with `tools/make-ios-sd.py`.
+   - Not known yet: whether a surface can be drawn into directly (V3D needs
+     it contiguous) or has to be copied, how the window server without a
+     graphics chip shows such layers, and how much memory and time Mesa's
+     shader compiler takes on a Pi Zero.
    iOS's other drivers need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so
