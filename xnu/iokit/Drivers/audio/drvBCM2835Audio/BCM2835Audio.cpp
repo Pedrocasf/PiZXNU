@@ -307,10 +307,12 @@ IOAudio2Device::publish_controls(void)
 	    "Headphones");
 	c[4] = sound_source(CONTROL_INPUT, CODE('i', 'n', 'p', 't'),
 	    CODE('i', 'm', 'i', 'c'), "Microphone");
-	c[5] = sound_control(CONTROL_SILENCE, toggle, CODE('m', 'u', 't', 'e'),
+	c[5] = sound_control(CONTROL_SILENCE, toggle, CODE('d', 'm', 'u', 't'),
 	    out, fSilence, silence_properties);
+	/* 1 is the headphone's; a speaker's would be 4. */
+	if (c[1] != NULL)
+		set_number(c[1], "element", 1);
 	if (range != NULL && c[0] != NULL) {
-		/* 1 is the headphone's; a speaker's would be 4. */
 		set_number(c[0], "element", 1);
 		set_number(range, "start int value", 0);
 		set_number(range, "start db value",

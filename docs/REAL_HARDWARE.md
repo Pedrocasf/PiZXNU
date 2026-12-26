@@ -130,6 +130,14 @@ same by script (`tools/pi_input.py` lists the actions; points are in iOS's
 from the moment it is sent. When iOS has turned its screen off, Home or Power
 turns it on again and a touch does not, as on an iPod.
 
+Sound comes from the HDMI screen: its speakers, or its headphone socket.
+Unlocking plays a click, and the volume buttons work. When a sound ends, the
+log says how it went, as on a Pi Zero v1.3 on 2026-12-25:
+`IOAudio2Device: played 246316 frames, loudest 4127, late 0 times`. A loudest
+of 0 means silence was played. `HDMI sound: scheduler ... packets ...` appears
+at the start; if the packets are 0, the firmware found no sound on the screen,
+and `hdmi_drive=2` in `config.txt` may turn it on.
+
 If iOS seems stuck, Ctrl-T on the console (or `tools/piload --status 60`)
 prints a report on every thread: state, what it waits for, user and kernel
 addresses. It comes from its own timer interrupt, which also answers the USB
