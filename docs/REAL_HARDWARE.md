@@ -132,9 +132,9 @@ turns it on again and a touch does not, as on an iPod.
 
 Sound comes from the HDMI screen: its speakers, or its headphone socket.
 Unlocking plays a click, and the volume buttons work. When a sound ends, the
-log says how it went, as on a Pi Zero v1.3 on 2026-12-25:
-`IOAudio2Device: played 246316 frames, loudest 4127, late 0 times`. A loudest
-of 0 means silence was played. `HDMI sound: scheduler ... packets ...` appears
+log says how it went, such as
+`IOAudio2Device: played 245428 frames, loudest 583, late 0 times`. "Loudest" is
+what was sent, after volume and mute, of at most 32767; 0 means silence. `HDMI sound: scheduler ... packets ...` appears
 at the start; if the packets are 0, the firmware found no sound on the screen,
 and `hdmi_drive=2` in `config.txt` may turn it on.
 

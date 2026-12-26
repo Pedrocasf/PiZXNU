@@ -367,10 +367,14 @@ IOAudio2Device::start(IOService *provider)
 	bzero(fRing->getBytesNoCopy(), RING_FRAMES * FRAME_BYTES);
 	bzero(fStatus->getBytesNoCopy(), PAGE_SIZE);
 
-	/* 16.16 fractions; a dB less is 0.891251 times as much. */
+	/*
+	 * 16.16 fractions. iOS's scale is for earphones: its usual volume is
+	 * 40 dB down, which from a screen is not heard. So each of its dB is
+	 * half a dB here, 0.944061 times as much.
+	 */
 	for (i = VOLUME_MAX, g = 1ULL << 32; i > 0; i--) {
 		fGain[i] = (uint32_t)(g >> 16);
-		g = g * 58409 >> 16;
+		g = g * 61870 >> 16;
 	}
 	fGain[0] = 0;
 	fVolume = VOLUME_MAX;
@@ -543,7 +547,8 @@ IOAudio2Device::set_control(uint32_t control, uint32_t value, uint32_t *result)
 	publish_controls();
 	IOLockUnlock(fLock);
 	*result = value;
-	tell(control, CODE('c', 'v', 'a', 'l'), 0, 0, value);
+	/* For this kind the value is where others have the selector. */
+	tell(control, CODE('c', 'v', 'a', 'l'), value, 0, 0);
 	return kIOReturnSuccess;
 }
 
@@ -647,11 +652,13 @@ IOAudio2Device::move(void)
 			n = (uint32_t)(heard - fCopied);
 		for (i = 0; i < 2 * n; i++) {
 			int32_t s = from[i];
-			uint32_t size = s < 0 ? -s : s;
+			uint32_t size;
 
+			s = s * (int32_t)(gain >> 2) >> 14;
+			size = s < 0 ? -s : s;
 			if (size > fLoudest)
 				fLoudest = size;
-			out[i] = (int16_t)(s * (int32_t)(gain >> 2) >> 14);
+			out[i] = (int16_t)s;
 			from[i] = 0;
 		}
 		hdmi_audio_write(fCopied + LEAD_FRAMES, out, n);

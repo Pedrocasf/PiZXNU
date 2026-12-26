@@ -742,6 +742,10 @@ when phase 5 starts.
      element: `jack` and `dmut` on the output's element 0, the headphone's
      `vlme` and `mute` on element 1, and a source on both output and input.
      To iOS, HDMI is a headphone. The microphone it is told of is silent.
+     After a set, the device tells every program the new value, in the third
+     word of a `cval` note. If it is wrong there, iOS believes the volume is 0
+     and mutes. iOS's volume scale is for earphones, so the driver takes each
+     of its dB as half a dB.
    - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
      `sysctl` and `proc_info` requests return `ENOTSUP`. There
      is no network, clock or battery: it is always January 1, and the
