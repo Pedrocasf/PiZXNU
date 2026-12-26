@@ -217,6 +217,7 @@ class Tcp:
         self.host_eof = self.fin_sent = self.fin_acked = False
         self.pi_eof = self.host_shut = False
         self.timer, self.wait, self.tries, self.dups = None, 0.3, 0, 0
+        self.recover = None             # what was sent when one got lost
         self.idle = time.monotonic()
         self.events = 0
         if key[1] == ROUTER:
@@ -367,10 +368,16 @@ class Tcp:
             if acked > in_flight:       # sent before a retransmission
                 self.snd_nxt = ack
             self.timer, self.wait, self.tries, self.dups = None, 0.3, 0, 0
+            if self.recover is not None:
+                if 0 < (self.recover - ack) & 0xFFFFFFFF < 0x80000000:
+                    self.resend()       # the next one is missing too
+                else:
+                    self.recover = None
         elif flags & ACK and acked == 0 and in_flight and not data and window == self.window:
             self.dups += 1
-            if self.dups == 3:
-                self.again()
+            if self.dups == 3 and self.recover is None:
+                self.recover = self.snd_nxt
+                self.resend()
         self.window = window
         try:
             if data or flags & FIN:
@@ -400,9 +407,21 @@ class Tcp:
             return
         self.watch()
 
+    def resend(self):
+        """
+        One segment only, and once for all that is on its way: the Pi also
+        repeats itself when nothing is lost, and more copies would make it
+        do so again.
+        """
+        sent = min((self.snd_nxt - self.snd_una) & 0xFFFFFFFF, len(self.to_pi), MSS)
+        if sent:
+            self.send(ACK, self.snd_una, bytes(self.to_pi[:sent]))
+        elif self.fin_sent and not self.fin_acked:
+            self.send(FIN | ACK, self.snd_una)
+
     def again(self):
         """Go back to what the Pi has confirmed."""
-        self.snd_nxt = self.snd_una
+        self.snd_nxt, self.recover = self.snd_una, None
         if self.fin_sent and not self.fin_acked:
             self.fin_sent = False
         self.timer = None
