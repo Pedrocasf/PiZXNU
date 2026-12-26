@@ -62,9 +62,27 @@ extern void	thread_set_cthreadself(thread_t, uint64_t, int);
 #define MACH_TRAP_MAX_ARGS	8
 
 int	arm_systrace;		/* boot argument; see bsd/dev/arm/systemcalls.c */
+char	arm_systrace_name[17];	/* boot argument: only programs of this name */
+extern int	arm_systrace_on(int);
+extern void	proc_selfname(char *, int);
 extern int	proc_selfpid(void);
 extern int	copyin(const user_addr_t, char *, vm_size_t);
 extern void	arm_trace_stack(const char *, arm_saved_state_t *);
+
+/* Whether to log the current process at this level. */
+int
+arm_systrace_on(int level)
+{
+	char name[sizeof(arm_systrace_name)];
+
+	if (arm_systrace < level)
+		return 0;
+	if (arm_systrace_name[0] == '\0')
+		return 1;
+	name[0] = '\0';
+	proc_selfname(name, sizeof(name));
+	return strncmp(name, arm_systrace_name, sizeof(name)) == 0;
+}
 
 /* Logs the user's call chain: r7 points to the caller's r7 and lr. */
 void
@@ -93,7 +111,7 @@ arm_user_exception(int exc, mach_exception_code_t code,
 {
 	mach_exception_data_type_t codes[EXCEPTION_CODE_MAX];
 
-	if (arm_systrace) {
+	if (arm_systrace_on(1)) {
 		arm_saved_state_t *state = get_user_regs(current_thread());
 
 		kprintf("SC! %d.%x exception %d code %llx %llx pc %x lr %x sp %x r0 %x r1 %x\n",
@@ -144,7 +162,7 @@ mach_call_munger(arm_saved_state_t *state)
 	if (trap->mach_trap_arg_munge32 != NULL)
 		(*trap->mach_trap_arg_munge32)(NULL, args);
 
-	if (arm_systrace > 1)
+	if (arm_systrace_on(2))
 		kprintf("MT> %d.%x %d %x %x %x %x %x %x\n", proc_selfpid(),
 		    (unsigned int)current_thread() & 0xffffff, number,
 		    state->r[0], state->r[1], state->r[2], state->r[3],
@@ -157,7 +175,7 @@ mach_call_munger(arm_saved_state_t *state)
 	KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_EXCP_SC, number) | DBG_FUNC_END,
 	    ret, 0, 0, 0, 0);
 
-	if (arm_systrace > 1)
+	if (arm_systrace_on(2))
 		kprintf("MT< %d.%x %d %x\n", proc_selfpid(),
 		    (unsigned int)current_thread() & 0xffffff, number, ret);
 

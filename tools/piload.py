@@ -234,7 +234,12 @@ def deliver(link, con, kind, payload):
     return False
 
 
-def monitor(link, con, inputs, net=False, net_log=False, net_echo=False):
+def monitor(link, con, inputs, net=False, net_log=False, net_echo=False, net_https=False):
+    https = None
+    if net_https:
+        import pi_https
+        https = pi_https.Https(pi_net.server_name, note)
+        note("https: to have iOS trust this computer, open http://pi.home in its Safari")
     note("console; Ctrl-] quits")
     stdin_tty = os.isatty(0)
     old = termios.tcgetattr(0) if stdin_tty else None
@@ -242,7 +247,7 @@ def monitor(link, con, inputs, net=False, net_log=False, net_echo=False):
     out = []                            # frames for the Pi, sent together
     router = pi_net.Router(lambda frame: out.append(pi_net.pack_frame(frame)),
                            note if net_log else None,
-                           {7: pi_net.echo_server()} if net_echo else None) if net else None
+                           {7: pi_net.echo} if net_echo else None, https) if net else None
     frames, link_next = pi_net.Frames(), start
     if stdin_tty:
         tty.setraw(0)
@@ -309,6 +314,8 @@ def main():
     ap.add_argument("--input", default="", help='"SECONDS:ACTION;...", as "5:home;7:tap 160 240"')
     ap.add_argument("--net", action="store_true", help="share this computer's network with the Pi")
     ap.add_argument("--net-log", action="store_true", help="and say what it connects to")
+    ap.add_argument("--net-https", action="store_true",
+                    help="and do modern https for iOS: this computer then sees the contents (tools/pi_https.py)")
     ap.add_argument("--net-echo", action="store_true", help="and answer the test in user/systest.c")
     ap.add_argument("--relay", action="store_true", help="for tools/piload.ps1")
     ap.add_argument("--port", help="serial device or unix:PATH (default: first /dev/ttyACM*)")
@@ -316,12 +323,13 @@ def main():
     ap.add_argument("--piboot", action="store_true", help="FILE is a PiBoot kernel.img, not a Mach-O kernel")
     ap.add_argument("--no-monitor", action="store_true", help="exit once the file is sent")
     a = ap.parse_args()
+    a.net = a.net or a.net_log or a.net_echo or a.net_https
 
     if a.relay:
         link = Relay()
         inputs = pi_input.expand(a.input)
         link.accept()
-        monitor(link, Console(), inputs, a.net, a.net_log, a.net_echo)
+        monitor(link, Console(), inputs, a.net, a.net_log, a.net_echo, a.net_https)
         return
     if bool(a.file) == a.attach:
         ap.error("give a file, or --attach")
@@ -336,7 +344,7 @@ def main():
     if a.file and not deliver(link, con, 1 if a.piboot else 0, payload):
         sys.exit(1)
     if not a.no_monitor:
-        monitor(link, con, inputs, a.net, a.net_log, a.net_echo)
+        monitor(link, con, inputs, a.net, a.net_log, a.net_echo, a.net_https)
 
 
 if __name__ == "__main__":
