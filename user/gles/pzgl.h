@@ -13,6 +13,10 @@ struct pzgl;
 /* OpenGL ES 1 or 2; objects shared with another context, or NULL. */
 extern struct pzgl	*pzgl_create(int version, struct pzgl *share);
 extern void		pzgl_destroy(struct pzgl *context);
+/* Whether there is a 3D unit. */
+extern bool		pzgl_present(void);
+/* Mesa's own structure of a context. */
+extern struct gl_context	*pzgl_mesa(struct pzgl *context);
 /* For this thread; NULL for none. */
 extern bool		pzgl_use(struct pzgl *context);
 

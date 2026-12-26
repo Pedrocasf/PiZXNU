@@ -902,12 +902,10 @@ when phase 5 starts.
      2. *Engine* (works in a program of our own): Mesa's OpenGL ES, shader
         compiler and `vc4` driver (MIT licence), built for ARMv6 iOS, on top
         of those calls. See below.
-     3. *Bundle*: the `gli` functions, filling the context's table with
-        Mesa's functions and presenting pictures as IOSurfaces.
+     3. *Bundle* (works in iOS, from a ramdisk): the `gli` functions,
+        filling the context's table with Mesa's functions and presenting
+        pictures as IOSurfaces. See below.
      4. The bundle goes onto the card with `tools/make-ios-sd.py`.
-   - Not known yet: whether a surface can be drawn into directly (V3D needs
-     it contiguous) or has to be copied, and how the window server without a
-     graphics chip shows such layers.
    - **Mesa for iOS**: `tools/build-mesa.sh` fetches Mesa 20.3.5, applies
      `user/gles/mesa.patch` and builds it. No Apple SDK is needed:
      - `user/gles/include` has the C headers and the small part of the C++
@@ -933,7 +931,37 @@ when phase 5 starts.
      | 100 pictures of 320x480, all of it textured | 0.13 s | 11.4 MB |
 
      The program is 8.5 MB. These are single runs, and small shaders.
-     OpenGL ES 1.1 is built in but was not tried yet.
+   - **The engine** (`user/gles/engine`), built by the same script:
+     - `functions.txt` lists the 297 functions that the framework hands on and
+       their places in the table. `tools/make-gl-table.py` makes a C function
+       for each: it drops the context that iOS passes first and calls Mesa.
+     - The framework does not say when a thread changes its context, so each
+       of these functions compares it with the thread's last one.
+     - iOS makes no context without a renderer for `libGFXShared.dylib`, which
+       looks for `GLRendererFloat*.bundle` in the framework's folder. Ours
+       (`renderer.c`) has the 81 names it wants and does nothing.
+     - Programs draw into memory of Mesa's. `presentRenderbuffer:` has the 3D
+       unit copy that into the layer's next surface, upside down, since
+       OpenGL's first row is the lowest.
+     - Layers ask for surfaces with the memory region "PurpleGfxMem". Our
+       kernel takes those from the 3D unit's memory, so that the unit can
+       draw into them (`V3D_CALL_OPEN_SURFACE`). They are cached, because the
+       window server reads them with the processor; the driver cleans the
+       cache before and after each job that uses one.
+   - `make eagltest-image` runs `user/gles/eagltest.c` like `gltest`, but
+     through iOS's own `EAGLContext`, with a ramdisk's second volume over the
+     framework's folder. On a Pi Zero all 52 checks passed, for OpenGL ES 1.1
+     and 2.0. 100 pictures of 300x200 take 0.21 s.
+   - `make cube-image` makes `build/kernel.cube.img`, which starts all of iOS
+     from the card, with the engine and an app of ours (`user/gles/cube`) in
+     place of YouTube. The boot argument `rdover=/folder,/another` puts the
+     ramdisk's volumes over these folders before launchd starts; the engine
+     and app are not written to the card. On a Pi Zero the app turned a cube
+     in a `CAEAGLLayer` under a label of UIKit's, at 38 pictures a second,
+     and at 24 with the screen shown on the PC.
+   - Missing in the engine: PVRTC textures (V3D has only ETC1, so they would
+     have to be unpacked), Apple's multisampling and fences, and textures
+     over an IOSurface. No app but our own has been tried.
    - The kernel's debugging checks went through the list of free pages twice
      for each page of a contiguous request. For V3D's 64 MB that took more
      than 30 s of each start. Requests of over 1 MB are now checked once

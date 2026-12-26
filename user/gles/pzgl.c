@@ -6,6 +6,7 @@
 #include "frontend/api.h"
 #include "state_tracker/st_gl_api.h"
 #include "vc4/vc4_screen.h"
+#include "state_tracker/st_context.h"
 #include "pzgl.h"
 
 struct pzgl {
@@ -58,6 +59,19 @@ pzgl_create(int version, struct pzgl *share)
 		return NULL;
 	}
 	return context;
+}
+
+bool
+pzgl_present(void)
+{
+	pthread_once(&once, start);
+	return api != NULL;
+}
+
+struct gl_context *
+pzgl_mesa(struct pzgl *context)
+{
+	return ((struct st_context *)context->st)->ctx;
 }
 
 bool

@@ -18,6 +18,7 @@ Everything is written in HFS+'s on-disk big-endian order.  The layout is:
 """
 
 import argparse
+import os
 import struct
 import sys
 import zlib
@@ -483,6 +484,66 @@ def build_image(volume_name, size_mb, init=b"", files=(), program=b""):
     return bytes(image)
 
 
+def folder_image(volume_name, directory):
+    """A volume with what is in a directory, just large enough."""
+    date = hfs_time(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    first = INIT_START
+    contents, records, counts = [], [], [0, 0]
+    ids = {directory: FS_ROOT_FOLDER_ID}
+
+    def add(parent, name, record, own_id, kind):
+        records.append(((parent, name.lower()),
+                        catalog_key(parent, name) + record))
+        records.append(((own_id, ""), catalog_key(own_id, "") +
+                        catalog_thread_record(kind, parent, name)))
+
+    next_id = FS_FIRST_USER_CATALOG_ID
+    for path, folders, files in os.walk(directory):
+        parent = ids[path]
+        up, name = ((FS_ROOT_PARENT_ID, volume_name) if path == directory else
+                    (ids[os.path.dirname(path)], os.path.basename(path)))
+        add(up, name, catalog_folder_record(parent, date,
+                                            len(folders) + len(files)),
+            parent, KHFSPLUS_FOLDER_THREAD_RECORD)
+        for name in folders:
+            ids[os.path.join(path, name)] = next_id
+            next_id += 1
+            counts[1] += 1
+        for name in files:
+            with open(os.path.join(path, name), "rb") as f:
+                data = f.read()
+            add(parent, name, catalog_file_record(
+                next_id, date, len(data), first, blocks_for(len(data))),
+                next_id, KHFSPLUS_FILE_THREAD_RECORD)
+            contents.append((first, data))
+            first += blocks_for(len(data))
+            next_id += 1
+            counts[0] += 1
+    records.sort(key=lambda r: r[0])
+    catalog = build_header_node(
+        BLOCK_SIZE, 1, 1, len(records), 1, 1, KHFSPLUS_CATALOG_KEY_MAX, 2, 0,
+        0, KHFSCASE_FOLDING, KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK)
+    catalog += build_leaf_node(BLOCK_SIZE, [r[1] for r in records])
+
+    total = max(first + 1, 128)
+    if total > BLOCK_SIZE * 8:
+        raise ValueError("the files do not fit")
+    bitmap = bytearray(BLOCK_SIZE)
+    for block in list(range(first)) + [total - 1]:
+        bitmap[block // 8] |= 0x80 >> (block % 8)
+    vh = bytearray(build_volume_header(total, total - first - 1, date))
+    struct.pack_into(">II", vh, 32, *counts)
+    be32(vh, 52, first)
+    be32(vh, 64, next_id)
+    image = bytearray(total * BLOCK_SIZE)
+    for at, data in [(EXTENTS_START, build_extents_btree()),
+                     (CATALOG_START, catalog),
+                     (ALLOCATION_START, bitmap)] + contents:
+        image[at * BLOCK_SIZE:at * BLOCK_SIZE + len(data)] = data
+    image[1024:1536] = image[-1024:-512] = vh
+    return bytes(image)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--output", "-o", required=True,
@@ -493,10 +554,19 @@ def main():
                     help="HFS+ volume name (default: PiZXNU)")
     ap.add_argument("--init", help="program to install as /sbin/launchd")
     ap.add_argument("--program", help="file to install as /program")
+    ap.add_argument("--folder", help="copy all of this directory, and nothing "
+                    "else; the size is as needed")
     ap.add_argument("--packed", action="store_true",
                     help="add compressed files (/packed-a, -b and -c)")
     args = ap.parse_args()
 
+    if args.folder:
+        image = folder_image(args.volume_name, args.folder.rstrip("/"))
+        with open(args.output, "wb") as f:
+            f.write(image)
+        print(f"Wrote {args.output}: {len(image)} bytes, HFS+ volume "
+              f"{args.volume_name!r}")
+        return
     init = b""
     if args.init:
         with open(args.init, "rb") as f:

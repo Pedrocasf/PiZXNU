@@ -19,7 +19,7 @@ GLES = os.path.join(ROOT, "user", "gles")
 SYSTEM = """dyld_stub_binder _memset_pattern4 _memset_pattern8
 _memset_pattern16 ___cxa_atexit ___memcpy_chk ___memset_chk
 ___sprintf_chk ___bzero _mach_task_self_ _task_info _mach_host_self
-_mach_port_deallocate _mach_error_string""".split()
+_dladdr _mach_port_deallocate _mach_error_string""".split()
 SYNC = ["___sync_%s_4" % n for n in
         """add_and_fetch and_and_fetch bool_compare_and_swap fetch_and_add
         fetch_and_and fetch_and_or fetch_and_sub fetch_and_xor lock_release
@@ -36,7 +36,16 @@ GCC = ["___" + n for n in
 IOKIT = """IOServiceMatching IOServiceGetMatchingService IOServiceOpen
 IOServiceClose IOObjectRelease IOConnectCallMethod IOConnectMapMemory
 IOConnectUnmapMemory kIOMasterPortDefault""".split()
-COREFOUNDATION = []
+IOSURFACE = """IOSurfaceGetID IOSurfaceGetWidth IOSurfaceGetHeight
+IOSurfaceGetBytesPerRow IOSurfaceCreate IOSurfaceGetBaseAddress
+IOSurfaceLock IOSurfaceUnlock""".split()
+GFX = "gfxInitializeLibrary gfxPluginConnectAll".split()
+OBJC = """objc_getClass sel_registerName objc_msgSend objc_allocateClassPair
+objc_registerClassPair class_addMethod object_getClass""".split()
+COREFOUNDATION = """CFStringCreateWithCString CFNumberCreate
+CFDictionaryCreateMutable CFDictionarySetValue kCFTypeDictionaryKeyCallBacks
+kCFTypeDictionaryValueCallBacks kCFBooleanFalse""".split()
+UIKIT = ["UIApplicationMain"]
 
 
 def run(*args, **kw):
@@ -122,6 +131,22 @@ def main():
     stand_in("gcc_s.1", "/usr/lib/libgcc_s.1.dylib", GCC)
     stand_in("IOKit", "/System/Library/Frameworks/IOKit.framework/"
              "Versions/A/IOKit", ["_" + n for n in IOKIT])
+    stand_in("IOSurface", "/System/Library/PrivateFrameworks/"
+             "IOSurface.framework/IOSurface", ["_" + n for n in IOSURFACE])
+    stand_in("GFXShared", "/System/Library/Frameworks/OpenGLES.framework/"
+             "libGFXShared.dylib", ["_" + n for n in GFX])
+    frameworks = "/System/Library/Frameworks/%s.framework/%s"
+    stand_in("objc", "/usr/lib/libobjc.A.dylib", ["_" + n for n in OBJC])
+    stand_in("CoreFoundation", frameworks % (("CoreFoundation",) * 2),
+             ["_" + n for n in COREFOUNDATION])
+    stand_in("UIKit", frameworks % (("UIKit",) * 2),
+             ["_" + n for n in UIKIT])
+    # Loaded for its classes alone.
+    stand_in("Foundation", frameworks % (("Foundation",) * 2),
+             ["_NSClassFromString"])
+    with open(GLES + "/engine/functions.txt") as f:
+        stand_in("OpenGLES", frameworks % (("OpenGLES",) * 2),
+                 ["_" + line.split()[1] for line in f if line[0] != "#"])
     run(OUT + "/cc", "-c", GLES + "/crt0.s", "-o", OUT + "/crt0.o")
     run(OUT + "/c++", "-O2", "-Wall", "-c", GLES + "/pzrt.cpp", "-o",
         OUT + "/pzrt.o")

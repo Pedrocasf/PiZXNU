@@ -27,6 +27,7 @@
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include "../drvBCM2835Display/IOCoreSurface.h"
 #include "v3d_user.h"
 #include "vc4_drv.h"
 
@@ -158,6 +159,8 @@ class V3DBuffer : public IOGeneralMemoryDescriptor {
 	OSDeclareDefaultStructors(V3DBuffer)
 public:
 	static V3DBuffer	*create(BCM2835V3D *unit, uint32_t size);
+	void			setCached(void) { fCached = true; }
+	void			leaveCache(void);
 	virtual IOReturn	doMap(vm_map_t map, IOVirtualAddress *address,
 				    IOOptionBits options, IOByteCount offset,
 				    IOByteCount length);
@@ -167,6 +170,7 @@ protected:
 	virtual void		free(void);
 private:
 	BCM2835V3D		*fUnit;
+	bool			fCached;	/* a surface */
 };
 
 struct V3DJob {
@@ -180,6 +184,11 @@ struct V3DJob {
 	uint32_t		copy_size;
 	uint64_t		number;
 	V3DJob			*next;
+
+	void	leaveCache(void) {
+		for (uint32_t i = 0; i < args.bo_handle_count; i++)
+			buffers[i]->leaveCache();
+	}
 };
 
 class BCM2835V3D : public IOService {
@@ -708,14 +717,38 @@ V3DBuffer::free(void)
 /*
  * Never cached, whatever the program asks for (its flags replace those of
  * clientMemoryForType): the 3D unit does not see the processor's cache.
+ * Except for surfaces, which the window server reads a lot: leaveCache().
  */
 IOReturn
 V3DBuffer::doMap(vm_map_t map, IOVirtualAddress *address,
     IOOptionBits options, IOByteCount offset, IOByteCount length)
 {
 	return IOGeneralMemoryDescriptor::doMap(map, address,
-	    (options & ~kIOMapCacheMask) | kIOMapWriteCombineCache, offset,
-	    length);
+	    (options & ~kIOMapCacheMask) | (fCached ? kIOMapCopybackCache :
+	    kIOMapWriteCombineCache), offset, length);
+}
+
+/* Around a job. The cache goes by physical addresses: any mapping will do. */
+void
+V3DBuffer::leaveCache(void)
+{
+	if (fCached)
+		arm_dcache_flush_range((uint32_t)fObject.base.vaddr,
+		    fObject.base.base.size);
+}
+
+static BCM2835V3D	*gUnit;
+
+IOMemoryDescriptor *
+v3d_surface_memory(uint32_t size, uint8_t **pixels)
+{
+	V3DBuffer *b = gUnit != NULL ? V3DBuffer::create(gUnit, size) : NULL;
+
+	if (b != NULL) {
+		b->setCached();
+		*pixels = (uint8_t *)b->fObject.base.vaddr;
+	}
+	return b;
 }
 
 /* Everything a job holds; not under the lock. */
@@ -1049,11 +1082,14 @@ BCM2835V3D::worker(void *arg, wait_result_t)
 			self->fLast = &self->fFirst;
 		IOLockUnlock(self->fLock);
 
+		job->leaveCache();
 		ok = job->args.bin_cl_size == 0 ||
 		    self->pass(0, job->exec.ct0ca, job->exec.ct0ea);
 		ok = ok && self->pass(1, job->exec.ct1ca, job->exec.ct1ea);
 		if (!ok)
 			OSIncrementAtomic(&job->client->fFailures);
+		/* Someone may have read the old picture meanwhile. */
+		job->leaveCache();
 
 		IOLockLock(self->fLock);
 		self->fDone = job->number;
@@ -1126,6 +1162,7 @@ BCM2835V3D::start(IOService *provider)
 	    &thread) != KERN_SUCCESS)
 		return false;
 	thread_deallocate(thread);
+	gUnit = this;
 	registerService();
 	return true;
 }
@@ -1301,7 +1338,7 @@ V3DClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
 {
 	static const struct { uint8_t in, out; } counts[] = {
 		{ 0, 5 }, { 1, 2 }, { 1, 0 }, { 2, 1 }, { 0, 1 }, { 2, 0 },
-		{ 2, 0 }, { 0, 1 },
+		{ 2, 0 }, { 0, 1 }, { 1, 2 },
 	};
 	const uint64_t *in = args->scalarInput;
 	uint64_t *out = args->scalarOutput;
@@ -1363,6 +1400,26 @@ V3DClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
 		number = fUnit->lastJob(b);
 		b->release();
 		return fUnit->wait(number, in[1]);
+	case V3D_CALL_OPEN_SURFACE: {
+		IOCoreSurface *s = IOCoreSurface::lookup((uint32_t)in[0]);
+
+		if (s == NULL)
+			return kIOReturnNotFound;
+		b = OSDynamicCast(V3DBuffer, s->memory);
+		if (b != NULL)
+			b->retain();
+		s->drop();
+		if (b == NULL)
+			return kIOReturnUnsupported;
+		out[1] = b->fObject.base.base.size;
+		handle = add(b);
+		if (handle == 0) {
+			b->release();
+			return kIOReturnNoMemory;
+		}
+		out[0] = handle;
+		return kIOReturnSuccess;
+	}
 	case V3D_CALL_FAILURES:
 		out[0] = (uint32_t)fFailures;
 		return kIOReturnSuccess;

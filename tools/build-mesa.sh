@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds OpenGL ES 1.1 and 2.0 for iOS 4.2.1 (armv6) on the Pi's 3D unit: Mesa's
 # state tracker, shader compiler and vc4 driver as static libraries in
-# build/mesa, and with them the test program build/gltest.
+# build/mesa, and with them the test program build/gltest and iOS's OpenGL ES
+# engine build/engine/GLEngine.
 #
 #   tools/build-mesa.sh [-j N]
 #
@@ -17,6 +18,7 @@ archive="tools/src/dl/mesa-$version.tar.xz"
 source=tools/src/mesa
 sdk=build/ios-sdk
 out=build/mesa
+engine=/System/Library/Frameworks/OpenGLES.framework/GLEngine.bundle/GLEngine
 
 for tool in clang meson ninja bison flex patch pkg-config; do
     command -v "$tool" > /dev/null || { echo "$tool is missing" >&2; exit 1; }
@@ -112,15 +114,40 @@ END
 )"
 # shellcheck disable=SC2086
 {
+    mesa="$flags $defines -I$source/src -I$source/src/mesa
+        -I$source/src/mapi -I$source/src/gallium/include
+        -I$source/src/gallium/auxiliary -I$source/src/gallium/drivers
+        -I$out/src -I$out/src/mapi/glapi/gen"
+    mkdir -p build/engine
+    tools/make-gl-table.py user/gles/engine/functions.txt \
+        "$source/src/mapi/glapi/registry/gl.xml" > build/engine/table.inc
     $cc $flags -Wextra -Ixnu/iokit/Drivers/graphics/drvBCM2835V3D \
-        -c user/gles/v3d_drm.c -o build/v3d_drm.o
-    $cc $flags $defines -I$source/src -I$source/src/mesa \
-        -I$source/src/gallium/include -I$source/src/gallium/auxiliary \
-        -I$source/src/gallium/drivers -I$out/src \
-        -c user/gles/pzgl.c -o build/pzgl.o
-    $cc $flags -c user/gles/gltest.c -o build/gltest.o
-    (cd "$out" && "$root/$sdk/c++" "$root"/build/{gltest,pzgl,v3d_drm}.o \
-        ${targets} -L"$root/$sdk" -lIOKit -Wl,-dead_strip -o "$root/build/gltest")
+        -c user/gles/v3d_drm.c -o build/v3d_drm.o &
+    $cc $mesa -c user/gles/pzgl.c -o build/pzgl.o &
+    $cc $flags -c user/gles/gltest.c -o build/gltest.o &
+    $cc $flags -c user/gles/eagltest.c -o build/eagltest.o &
+    $cc $mesa -fvisibility=hidden -Ibuild/engine \
+        -c user/gles/engine/engine.c -o build/engine/engine.o &
+    for job in $(jobs -p); do wait "$job"; done
+    link() { (cd "$out" && "$root/$sdk/c++" "$@" $targets -L"$root/$sdk" \
+        -lIOKit -Wl,-dead_strip); }
+    link "$root"/build/{gltest,pzgl,v3d_drm}.o -o "$root/build/gltest" &
+    printf '_gli%s\n' '*' > build/engine/exports
+    link -dynamiclib -install_name "$engine" "$root/build/engine/engine.o" \
+        "$root"/build/{pzgl,v3d_drm}.o -lIOSurface -lGFXShared \
+        -Wl,-exported_symbols_list,"$root/build/engine/exports" \
+        -o "$root/build/engine/GLEngine" &
+    $cc $flags -fvisibility=hidden user/gles/engine/renderer.c -dynamiclib \
+        -install_name "${engine%/GLE*/*}/GLRendererFloatPi.bundle/GLRendererFloatPi" \
+        -o build/engine/GLRendererFloatPi &
+    $sdk/cc $flags user/gles/cube/main.c -L$sdk -lOpenGLES -lUIKit \
+        -lCoreFoundation -lFoundation -lobjc -o build/cube &
+    $sdk/c++ build/eagltest.o -L$sdk -lOpenGLES -lIOSurface -lCoreFoundation \
+        -lFoundation -lobjc -o build/eagltest &
+    for job in $(jobs -p); do wait "$job"; done
 }
-tools/prefix/bin/arm-apple-darwin10-strip -S -x build/gltest
-echo "Wrote build/gltest: $(stat -c %s build/gltest) bytes"
+for made in build/gltest build/eagltest build/cube build/engine/{GLEngine,GLRendererFloatPi}; do
+    cp "$made" "$made.full"
+    tools/prefix/bin/arm-apple-darwin10-strip -S -x "$made"
+    echo "Wrote $made: $(stat -c %s "$made") bytes"
+done

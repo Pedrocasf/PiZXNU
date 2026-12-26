@@ -72,11 +72,13 @@ private:
 	uint32_t		users;		/* under the table lock */
 	IOCoreSurface		*next;
 	IOMemoryMap		*kernel_map;
+	uint8_t			*v3d_pixels;	/* memory of the 3D unit */
 	bool			prepared;
 
 	static IOCoreSurface	*make(task_t task, mach_vm_address_t address,
 				    OSDictionary *properties);
 	bool			read_geometry(void);
+	bool			for_drawing(void);
 	bool			read_planes(OSArray *list);
 	bool			allocate(task_t task, mach_vm_address_t address);
 };
@@ -89,5 +91,12 @@ public:
 	virtual IOReturn	newUserClient(task_t task, void *security_id,
 				    UInt32 type, IOUserClient **handler);
 };
+
+/*
+ * From the 3D unit's driver: memory that the unit can draw into, or NULL. The
+ * processor may cache it; the driver takes care of that around each job.
+ */
+extern IOMemoryDescriptor	*v3d_surface_memory(uint32_t size,
+				    uint8_t **pixels);
 
 #endif

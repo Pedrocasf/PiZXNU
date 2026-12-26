@@ -50,6 +50,38 @@ extern dev_t mdevadd(int devid, ppnum_t base, unsigned int size, int phys);
 extern dev_t mdevlookup(int devid);
 extern void mdevremoveall(void);
 
+/*
+ * PiZXNU: a ramdisk may be several HFS+ volumes, one after another. Each gets
+ * a device of its own.
+ */
+static UInt32
+big32(const UInt8 *p)
+{
+    return ((UInt32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]);
+}
+
+static void
+add_ram_disks(vm_offset_t start, UInt32 left)
+{
+    while (left != 0) {
+	const UInt8 *header = (const UInt8 *)start + 1024;
+	UInt32 size = left;
+
+	if (left > 2048 && header[0] == 'H' &&
+	    (header[1] == '+' || header[1] == 'X')) {
+	    UInt64 volume = (UInt64)big32(header + 40) * big32(header + 44);
+
+	    if (volume != 0 && volume < left && (volume & PAGE_MASK) == 0)
+		size = (UInt32)volume;
+	}
+	(void)mdevadd(-1, start >> 12, size >> 12, 0);
+	start += size;
+	left -= size;
+	if (left != 0 && ((const UInt8 *)start)[1024] != 'H')
+	    break;
+    }
+}
+
 kern_return_t
 IOKitBSDInit( void )
 {
@@ -637,7 +669,7 @@ kern_return_t IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 			if(data) {											/* We found one */
 
 				ramdParms = (UInt32 *)data->getBytesNoCopy();	/* Point to the ram disk base and size */
-				(void)mdevadd(-1, ml_static_ptovirt(ramdParms[0]) >> 12, ramdParms[1] >> 12, 0);	/* Initialize it and pass back the device number */
+				add_ram_disks(ml_static_ptovirt(ramdParms[0]), ramdParms[1]);	/* Initialize it (PiZXNU: or several) */
 			}
 			regEntry->release();								/* Toss the entry */
 		}

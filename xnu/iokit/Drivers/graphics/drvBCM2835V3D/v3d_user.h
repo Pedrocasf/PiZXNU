@@ -43,6 +43,11 @@ enum {
 	 * needed too much memory
 	 */
 	V3D_CALL_FAILURES	= 7,
+	/*
+	 * in: the number of an IOSurface; out: handle, bytes. Only for one
+	 * that was made in the 3D unit's memory (IOCoreSurface.cpp).
+	 */
+	V3D_CALL_OPEN_SURFACE	= 8,
 };
 
 #endif /* _V3D_USER_H_ */

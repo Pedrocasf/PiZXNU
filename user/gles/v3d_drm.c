@@ -126,6 +126,16 @@ drmIoctl(int fd, unsigned long request, void *arg)
 	case DRM_IOCTL_GEM_CLOSE:
 		return result(call(V3D_CALL_CLOSE,
 		    ((struct drm_gem_close *)arg)->handle, 0, 1, NULL, 0));
+	case DRM_IOCTL_GEM_OPEN: {
+		struct drm_gem_open *o = arg;	/* the name is an IOSurface's */
+
+		error = call(V3D_CALL_OPEN_SURFACE, o->name, 0, 1, out, 2);
+		if (error == 0) {
+			o->handle = (uint32_t)out[0];
+			o->size = out[1];
+		}
+		return result(error);
+	}
 	case DRM_IOCTL_VC4_SUBMIT_CL: {
 		struct drm_vc4_submit_cl *s = arg;
 		uint32_t outs = 1;

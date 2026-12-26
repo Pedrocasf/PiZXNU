@@ -164,6 +164,17 @@ IOCoreSurface::read_geometry(void)
 	return alloc_size != 0 && alloc_size <= SURFACE_MAX_BYTES;
 }
 
+/* So the layers of OpenGL ES programs ask for their pictures. */
+bool
+IOCoreSurface::for_drawing(void)
+{
+	OSString *region = OSDynamicCast(OSString,
+	    properties->getObject("IOSurfaceMemoryRegion"));
+
+	return region != NULL && region->isEqualTo("PurpleGfxMem") &&
+	    properties->getObject("IOSurfaceTileMode") != NULL;
+}
+
 bool
 IOCoreSurface::allocate(task_t task, mach_vm_address_t address)
 {
@@ -175,6 +186,9 @@ IOCoreSurface::allocate(task_t task, mach_vm_address_t address)
 		if (memory == NULL || memory->prepare() != kIOReturnSuccess)
 			return false;
 		prepared = true;
+	} else if (for_drawing() &&
+	    (memory = v3d_surface_memory(alloc_size, &v3d_pixels)) != NULL) {
+		/* zeroed there */
 	} else {
 		IOBufferMemoryDescriptor *b =
 		    IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
@@ -278,6 +292,8 @@ IOCoreSurface::pixels(void)
 	IOBufferMemoryDescriptor *b =
 	    OSDynamicCast(IOBufferMemoryDescriptor, memory);
 
+	if (v3d_pixels != NULL)
+		return v3d_pixels;
 	if (b != NULL)
 		return (uint8_t *)b->getBytesNoCopy();
 	if (kernel_map == NULL) {

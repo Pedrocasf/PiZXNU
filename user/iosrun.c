@@ -4,6 +4,9 @@
  * the other as /program (make gltest-image). It mounts iOS's system volume from
  * the card, for reading only, makes it the root, and starts the program from
  * outside of it. When that ends, so does this. Nothing on the card changes.
+ *
+ * If a second volume follows in the ramdisk, it is put over the folder of iOS's
+ * OpenGLES.framework, to try that without writing it to the card.
  */
 
 typedef unsigned char u8;
@@ -21,6 +24,7 @@ typedef unsigned int u32;
 #define SYS_reboot	55
 #define SYS_gettimeofday 116
 #define SYS_mount	167
+#define SYS_access	33
 
 #define MNT_RDONLY	1
 #define RB_NOSYNC	4
@@ -37,6 +41,8 @@ __asm__(
 	"	bl	_main\n"
 	"	udf	#0\n"
 );
+
+#define OPENGLES	MOUNT_POINT "/System/Library/Frameworks/OpenGLES.framework"
 
 static int console;
 
@@ -141,6 +147,16 @@ main(void)
 	}
 	put(args[0] == (u32)devices[0] ? "iosrun: iOS is on disk0s1\n" :
 	    "iosrun: iOS is on disk0s2\n");
+	if (call(SYS_access, (u32)"/dev/md1", 0, 0, 0) == 0) {
+		args[0] = (u32)"/dev/md1";
+		error = call(SYS_mount, (u32)"hfs", (u32)OPENGLES, MNT_RDONLY,
+		    (u32)args);
+		put("iosrun: our OpenGLES.framework");
+		if (error != 0)
+			put_error(-error);
+		else
+			put("\n");
+	}
 	child = fork_program();
 	if (child == 0) {
 		call(SYS_dup2, (u32)console, 0, 0, 0);
