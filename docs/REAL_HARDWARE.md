@@ -178,6 +178,21 @@ with the Pi connected; it keeps your data. Then restart the Pi:
 make ios-repair-image && tools/piload --piboot build/kernel.repair.img
 ```
 
+Weather and Stocks asked a server of Apple's that no longer answers. With
+`--net-apps` the PC answers instead:
+
+```sh
+tools/piload --attach --touch --net-https --net-apps
+```
+
+The weather comes from Open-Meteo, and prices, charts and news from Yahoo
+Finance. They see your internet address and the cities and stocks in the two
+apps. Yahoo's service isn't an official one and may stop working. Market value,
+price/earnings and dividend stay empty, and so does YHOO, which no longer
+exists. Links open in Safari and need `--net-https`. Of Apple's other online
+apps, Maps works; YouTube and the App Store don't, as their servers have
+changed.
+
 The Pi has no clock of its own. `tools/piload` tells it the time whenever it is
 connected, also with `--attach`; started without a PC, iOS goes on from when it
 was last used. Choose your time zone once, in Settings, General, Date & Time:

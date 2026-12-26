@@ -789,6 +789,15 @@ when phase 5 starts.
      the PC and makes a modern one to the server. It makes a certificate for
      each server, signed by an authority of its own that iOS has to trust,
      and leaves alone servers whose own certificate the PC does not accept.
+   - Weather and Stocks post XML to `http://iphone-wu.apple.com/dgw`, which no
+     longer answers. With `piload --net-apps` that name is the router's, and
+     `tools/pi_apps.py` answers from Open-Meteo and Yahoo Finance; the form was
+     worked out from what the two programs read. Weather gives up unless a
+     place has exactly six forecasts, and keeps a place's id as it gets it, so
+     ours hold the coordinates and the name.
+   - Google has removed the service YouTube uses (404). The App Store gets an
+     answer whose certificate arrives damaged: its bytes above 127 have been
+     replaced, as if it were text. Most likely that is why it gives up.
    - Known gaps: some `sysctl` and `proc_info` requests return `ENOTSUP`.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
