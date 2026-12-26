@@ -22,6 +22,8 @@
 #                      with iOS's libraries from its card
 #   make eagltest-image  build/kernel.eagl.img: the same through iOS's own
 #                      OpenGLES.framework, with our engine in a ramdisk
+#   make ios-gl-image  build/kernel.iosgl.img: kernel.img for a card, as
+#                      sdcard-ios makes it, with the OpenGL ES engine
 #   make cube-image    build/kernel.cube.img: all of iOS with that engine, and an
 #                      app that turns a cube behind the YouTube icon
 #   make systest-image  build/kernel.sys.img: the same test for a real Pi
@@ -90,7 +92,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -282,6 +284,22 @@ $(BUILD)/piboot_eagl.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) 
 $(BUILD)/kernel.eagl.img: $(BUILD)/piboot_eagl.elf
 	llvm-objcopy -O binary $< $@
 
+# For a card: iOS's kernel with the engine in it, since the system's volume has
+# no room. iOS sees it in the framework's folder; its partitions stay as they are.
+$(BUILD)/piboot/ramdisk_blob_gles.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.gles.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.gles.img"' -c $< -o $@
+
+$(BUILD)/piboot/main_gles.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EMBED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/System/Library/Frameworks/OpenGLES.framework"' -c $< -o $@
+
+$(BUILD)/piboot_gles.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_gles.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_gles.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.iosgl.img: $(BUILD)/piboot_gles.elf
+	llvm-objcopy -O binary $< $@
+
 # All of iOS from the card, with our engine and, in place of YouTube, which has
 # nothing to connect to any more, an app that draws: user/gles/cube.
 $(BUILD)/cube: $(BUILD)/gltest
@@ -345,6 +363,9 @@ gltest-image: full $(BUILD)/gltest
 
 eagltest-image: full $(BUILD)/gltest
 	$(MAKE) $(BUILD)/kernel.eagl.img
+
+ios-gl-image: full $(BUILD)/gltest
+	$(MAKE) $(BUILD)/kernel.iosgl.img
 
 cube-image: full $(BUILD)/gltest
 	$(MAKE) $(BUILD)/kernel.cube.img

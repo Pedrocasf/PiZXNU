@@ -905,7 +905,11 @@ when phase 5 starts.
      3. *Bundle* (works in iOS, from a ramdisk): the `gli` functions,
         filling the context's table with Mesa's functions and presenting
         pictures as IOSurfaces. See below.
-     4. The bundle goes onto the card with `tools/make-ios-sd.py`.
+     4. *On the card* (done): iOS's system volume is full, so the bundle is
+        in `kernel.img` (`make ios-gl-image`), as a ramdisk that `rdover=`
+        puts over the framework's folder at each start. iOS's partitions
+        stay as they are. It takes 9 MB of memory. On a Pi Zero, iOS starts
+        from such a card and runs its apps.
    - **Mesa for iOS**: `tools/build-mesa.sh` fetches Mesa 20.3.5, applies
      `user/gles/mesa.patch` and builds it. No Apple SDK is needed:
      - `user/gles/include` has the C headers and the small part of the C++
