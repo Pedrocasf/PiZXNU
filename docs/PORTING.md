@@ -345,13 +345,13 @@ when phase 5 starts.
      because `osfmk/kern/exception.c` already produces `exception.o`.
 
    **System calls (phase 5, started 2026-12-25).** `make test-syscalls` boots
-   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 100 checks of
+   `user/systest.c`, a static armv6 program, as `/sbin/launchd`: 109 checks of
    BSD calls, Mach traps, fork, vfork, exec, pipes, mmap, compressed files, faults, VFP,
-   signal handlers, the commpage, the display and the touch panel. All
+   signal handlers, the commpage, the display, the touch panel and sound. All
    passed on a real Pi Zero v1.3 the same day. To test touch there, send
    `tap 80 120` while it waits for one; without it that check is left out. The test leaves a pattern on the screen: red,
    green, blue and white bars, dark on the left, in a white frame. In QEMU
-   every pixel of it is compared.
+   every pixel of it is compared. It also plays four rising notes over HDMI.
    - `sleh_swi()` sends r12 > 0 and 0 (indirect) to `unix_syscall()`
      (`bsd/dev/arm/systemcalls.c`), negative numbers to `mach_call_munger()`
      and 0x80000000 to `machdep_call()` (both `osfmk/arm/bsd_arm.c`). Words
@@ -727,9 +727,28 @@ when phase 5 starts.
      `pid_shutdown_sockets` (435). All others it calls have a number here.
    - Our MIG gives back every port argument without looking whether there is
      one, so `ipc_port_release_send()` does.
+   - Sound goes out over HDMI (`drvBCM2835Audio`). `HDMIAudio.cpp` packs
+     44.1 kHz stereo into S/PDIF words, which DMA channel 5 feeds to the HDMI
+     block; it uses the mode the firmware set, so the screen must take HDMI
+     sound. The stream never stops, and carries silence between sounds: a
+     screen may be mute for the first second or so of one, and lose a click.
+     `BCM2835Audio.cpp` is the `IOAudio2Device` service CoreAudio
+     looks for, with a ring and a clock page that programs map. Where there
+     is no such hardware (QEMU), it keeps time and plays to nobody. When the
+     last program stops, it logs how much it played, how loud the loudest
+     sample was and how often it was late.
+   - iOS's `VirtualAudio.plugin` makes an output only if the device ("Codec")
+     has all the controls it sets. CoreAudio finds each by class, scope and
+     element: `jack` and `dmut` on the output's element 0, the headphone's
+     `vlme` and `mute` on element 1, and a source on both output and input.
+     To iOS, HDMI is a headphone. The microphone it is told of is silent.
+     After a set, the device tells every program the new value, in the third
+     word of a `cval` note. If it is wrong there, iOS believes the volume is 0
+     and mutes. iOS's volume scale is for earphones, so the driver takes each
+     of its dB as half a dB.
    - Known gaps: `AF_INET6` sockets fail with `EAFNOSUPPORT`, and some
      `sysctl` and `proc_info` requests return `ENOTSUP`. There
-     is no network, sound, clock or battery: it is always January 1, and the
+     is no network, clock or battery: it is always January 1, and the
      battery looks empty.
 6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real

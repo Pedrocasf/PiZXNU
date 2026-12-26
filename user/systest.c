@@ -942,6 +942,24 @@ method(u32 connection, u32 selector, const u32 *in, u32 nin,
 	return &big_reply[10 + nout * 2 + 1];
 }
 
+/* IOConnectMapMemory: where a connection's memory is now, or 0. */
+static void *
+map_memory(u32 connection, u32 task, u32 type)
+{
+	big_msg[6] = 1;
+	big_msg[7] = task;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	put_ndr(10);
+	big_msg[12] = type;
+	big_msg[13] = 0;
+	big_msg[14] = 0;
+	big_msg[15] = 1;			/* anywhere */
+	if (rpc(connection, 2819, 16, 1) && big_reply[8] == 0)
+		return (void *)big_reply[9];
+	return 0;
+}
+
 static const char picture[] =
     "<dict><key>IOSurfaceWidth</key><integer>320</integer>"
     "<key>IOSurfaceHeight</key><integer>480</integer>"
@@ -1098,17 +1116,7 @@ test_input(void)
 	if (touch == 0)
 		return;
 	check(method(touch, 0, &master, 1, 0, 0, 0, 0) != 0, "open the panel");
-	big_msg[6] = 1;
-	big_msg[7] = task;
-	big_msg[8] = 0;
-	big_msg[9] = PORT_COPY_SEND;
-	put_ndr(10);
-	big_msg[12] = 0;			/* type */
-	big_msg[13] = 0;
-	big_msg[14] = 0;
-	big_msg[15] = 1;			/* anywhere */
-	if (rpc(touch, 2819, 16, 1) && big_reply[8] == 0)
-		queue = (volatile u32 *)big_reply[9];
+	queue = map_memory(touch, task, 0);
 	check(queue != 0, "the panel's queue");
 	if (queue == 0)
 		return;
@@ -1136,6 +1144,95 @@ test_input(void)
 	check(good, "a tap at a quarter of the screen");
 	if (good)
 		put("syscall self-test: tap received\n");
+}
+
+/*
+ * The sound device, as iOS's CoreAudio uses it: two seconds of four rising
+ * notes, written just ahead of where its clock says the device is.
+ */
+#define SOUND_RING	4096u			/* frames */
+#define SOUND_AHEAD	2048u
+
+static void
+test_sound(void)
+{
+	static const u32 note[4] = { 440, 554, 659, 880 };	/* Hz */
+	const u32 frames = 2 * 44100;
+	volatile struct { u64 sample, time, seed; } *clock;
+	volatile short *ring;
+	u32 host, task, master = 0, sound, in[2], done = 0, phase = 0, laps = 0;
+	u32 seconds;
+	u64 start, last_time = 0, last_sample = 0, t;
+	int steady = 1;
+
+	call0((u32)-29);
+	host = last.r0;
+	call0((u32)-28);
+	task = last.r0;
+	if (rpc(host, 205, 6, 0))
+		master = rpc_port();
+	sound = open_service(master, task, "<dict><key>IOProviderClass</key>"
+	    "<string>IOAudio2Device</string></dict>");
+	check(sound != 0, "a sound device");
+	if (sound == 0)
+		return;
+	clock = map_memory(sound, task, 0);
+	ring = map_memory(sound, task, 0x10000001);
+	check(clock != 0 && ring != 0, "the device's clock and ring");
+	check(map_memory(sound, task, 0x10000002) == 0, "no other stream");
+	if (clock == 0 || ring == 0)
+		return;
+	in[0] = 2;				/* the volume */
+	in[1] = 1000;
+	check(method(sound, 2, in, 2, 0, 0, 1, 0) != 0 && big_reply[10] == 64,
+	    "the volume, limited to the loudest");
+
+	put("syscall self-test: playing four notes\n");
+	start = now();
+	check(method(sound, 0, 0, 0, 0, 0, 0, 0) != 0, "start the sound");
+	while (done < frames) {
+		u64 at;
+		u32 want;
+
+		/* It can change while we read it. */
+		do {
+			at = clock->sample;
+			t = clock->time;
+		} while (at != clock->sample || t != clock->time);
+		if (at != last_sample) {
+			/* A lap takes 92880 us; allow for 2 ms of delay. */
+			u32 lap = (u32)(t - last_time);
+			if (at != last_sample + SOUND_RING || (last_sample != 0 &&
+			    (lap < 90880 || lap > 94880)))
+				steady = 0;
+			laps++;
+		}
+		last_sample = at;
+		last_time = t;
+		want = (u32)at + (u32)(now() - t) * 441 / 10000 + SOUND_AHEAD;
+		if (now() - start > 5000000)
+			break;
+		for (; done < want && done < frames; done++) {
+			/* Nearly a sine: x (1 - |x|). */
+			int x = (short)(phase >> 16), y;
+
+			y = x * (32768 - (x < 0 ? -x : x)) >> 13;
+			y >>= 2;
+			phase += note[done / (frames / 4)] * 97391u;
+			ring[done % SOUND_RING * 2] = (short)y;
+			ring[done % SOUND_RING * 2 + 1] = (short)y;
+		}
+		t = now() + 10000;
+		call2((u32)-90, (u32)t, (u32)(t >> 32));
+	}
+	seconds = (u32)(now() - start);
+	check(steady && laps >= 19 && laps <= 23, "the sound's clock is steady");
+	check(done == frames && seconds > 1900000 && seconds < 2200000,
+	    "two seconds of sound take two seconds");
+	t = now() + 100000;
+	call2((u32)-90, (u32)t, (u32)(t >> 32));
+	check(method(sound, 1, 0, 0, 0, 0, 0, 0) != 0, "stop the sound");
+	check(ring[0] == 0 && ring[SOUND_RING] == 0, "silence is left behind");
 }
 
 static int
@@ -1227,6 +1324,7 @@ main(u32 *sp)
 	test_mach();
 	test_display();
 	test_input();
+	test_sound();
 	test_commpage();
 	test_vfp();
 	test_signals();

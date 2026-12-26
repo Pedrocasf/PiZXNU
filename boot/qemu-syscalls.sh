@@ -36,6 +36,12 @@ if grep -aqF "syscall self-test: tap received" "$log"; then
 else
     echo "FAIL  [syscalls] a tap sent over the console"; exit 1
 fi
+# QEMU has no HDMI sound, but the driver tells what it would have played.
+if grep -aqE "IOAudio2Device: played [89][0-9]{4} frames, loudest [78][0-9]{3}, late 0 times" "$log"; then
+    echo "ok    [syscalls] the test's notes reach the sound output"
+else
+    echo "FAIL  [syscalls] the test's notes"; grep -a "Audio" "$log" || true; exit 1
+fi
 # The test leaves a pattern on the display: is it on the screen?
 python3 "$root/tools/qemu-screen.py" "$tmp/monitor" "$root/build" 0
 python3 - "$root/build/screen-0.ppm" <<'EOF'
