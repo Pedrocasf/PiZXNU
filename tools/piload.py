@@ -34,6 +34,7 @@ import zlib
 sys.dont_write_bytecode = True
 import pi_input  # noqa: E402
 import pi_net  # noqa: E402
+import pi_screen  # noqa: E402
 
 READY = b"PZXL-READY\n"
 
@@ -235,7 +236,9 @@ def deliver(link, con, kind, payload):
 
 
 def monitor(link, con, inputs, net=False, net_log=False, net_echo=False, net_https=False,
-            net_apps=False):
+            net_apps=False, screen_file=None):
+    screen = pi_screen.Screen() if screen_file else None
+    screen_next, screen_saved, screen_ask = 0, 0, 2
     https, hosts = None, {}
     if net_https:
         import pi_https
@@ -263,8 +266,9 @@ def monitor(link, con, inputs, net=False, net_log=False, net_echo=False, net_htt
                 if not link.open(0.5):
                     continue
                 note("port is back")
+                screen_ask, screen_next = 2, 0
             fds = [link.fd] + ([0] if stdin_tty else [])
-            wait = 0.5
+            wait = 0.25 if screen else 0.5
             if router:
                 fds.append(router)
                 wait = 0.1
@@ -278,14 +282,25 @@ def monitor(link, con, inputs, net=False, net_log=False, net_echo=False, net_htt
                 if router and time.monotonic() >= link_next:
                     link.write(pi_net.link_command(1))
                     link_next = time.monotonic() + pi_net.LINK_EVERY
+                if screen and time.monotonic() >= screen_next:
+                    link.write(pi_screen.command(screen_ask))
+                    screen_ask, screen_next = 1, time.monotonic() + pi_screen.EVERY
+                if screen and screen.changed and time.monotonic() - screen_saved >= 0.25:
+                    screen.save(screen_file)
+                    screen_saved = time.monotonic()
                 if inputs and time.monotonic() >= start + inputs[0][0]:
                     link.write(inputs.pop(0)[1])
                 if link.fd in r or link.early:
                     data = link.read(0)
-                    if router:
+                    if router or screen:
                         got, data = frames.feed(data)
-                        for frame in got:
+                        for frame in got if router else ():
                             router.receive(frame)
+                        if screen:
+                            for part in frames.screen:
+                                if not screen.feed(part):
+                                    screen_ask, screen_next = 2, 0
+                        frames.screen.clear()
                     sys.stdout.buffer.write(data.replace(b"\n", b"\r\n") if stdin_tty else data)
                     sys.stdout.flush()
                 if router:
@@ -302,6 +317,14 @@ def monitor(link, con, inputs, net=False, net_log=False, net_echo=False, net_htt
                 link.close()
                 note("port went away (USB re-enumeration?); waiting")
     finally:
+        if screen:
+            note("screen: %d parts, %d KB, %d damaged" % (screen.parts, screen.bytes // 1024,
+                                                          screen.bad + frames.bad))
+            try:
+                if link.fd is not None:
+                    link.write(pi_screen.command(0))
+            except OSError:
+                pass
         if router:
             router.close()
             try:
@@ -325,6 +348,7 @@ def main():
     ap.add_argument("--net-apps", action="store_true",
                     help="and give Weather and Stocks data, from Open-Meteo and Yahoo Finance (tools/pi_apps.py)")
     ap.add_argument("--net-echo", action="store_true", help="and answer the test in user/systest.c")
+    ap.add_argument("--screen", metavar="FILE", help="keep the screen's picture in this PNG")
     ap.add_argument("--relay", action="store_true", help="for tools/piload.ps1")
     ap.add_argument("--port", help="serial device or unix:PATH (default: first /dev/ttyACM*)")
     ap.add_argument("--baud", type=int, default=115200, help="for a GPIO UART adapter")
@@ -337,7 +361,7 @@ def main():
         link = Relay()
         inputs = pi_input.expand(a.input)
         link.accept()
-        monitor(link, Console(), inputs, a.net, a.net_log, a.net_echo, a.net_https, a.net_apps)
+        monitor(link, Console(), inputs, a.net, a.net_log, a.net_echo, a.net_https, a.net_apps, a.screen)
         return
     if bool(a.file) == a.attach:
         ap.error("give a file, or --attach")
@@ -352,7 +376,7 @@ def main():
     if a.file and not deliver(link, con, 1 if a.piboot else 0, payload):
         sys.exit(1)
     if not a.no_monitor:
-        monitor(link, con, inputs, a.net, a.net_log, a.net_echo, a.net_https, a.net_apps)
+        monitor(link, con, inputs, a.net, a.net_log, a.net_echo, a.net_https, a.net_apps, a.screen)
 
 
 if __name__ == "__main__":

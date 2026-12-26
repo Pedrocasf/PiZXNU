@@ -9,6 +9,7 @@
 # see tools/pi_input.py. IOS_OUT=<directory> puts the log and the pictures
 # there, for several at once. IOS_NET=1 shares this computer's network with
 # iOS; what it connects to goes to net.log. IOS_NET_ARGS=--net-https adds that.
+# IOS_PICTURE=<file.png>, with either, keeps there the screen a PC is sent.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 main="$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")"
@@ -36,6 +37,7 @@ if [ -n "${IOS_INPUT:-}" ] || [ "${IOS_NET:-0}" = 1 ]; then
     [ -z "${IOS_INPUT:-}" ] || python3 "$root/tools/pi_input.py" "$IOS_INPUT" > /dev/null	# is it valid?
     net=()
     [ "${IOS_NET:-0}" != 1 ] || net=(--net --net-log ${IOS_NET_ARGS:-})
+    [ -z "${IOS_PICTURE:-}" ] || net+=(--screen "$IOS_PICTURE")
     python3 "$root/tools/piload.py" --port "unix:$tmp/serial" --attach \
         --input "${IOS_INPUT:-}" ${net[@]+"${net[@]}"} < /dev/null > /dev/null 2> "$out/net.log" &
     trap 'kill %1 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT

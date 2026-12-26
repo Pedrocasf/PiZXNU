@@ -123,8 +123,9 @@ tools/piload --attach --touch                       # Windows/WSL: a window
 tools/piload --attach --input "0:home;2:slide 55 432 290 432 0.8"   # unlock
 ```
 
-`--touch` opens a window that stands for the iPod's screen; the mouse is the
-finger, and there are Home, Power and volume buttons below. `--input` does the
+`--touch` opens a window with the iPod's screen, as the kernel sends it over
+the same cable (an older kernel sends none: the window stays grey). The mouse
+is the finger, and there are Home, Power and volume buttons below. `--input` does the
 same by script (`tools/pi_input.py` lists the actions; points are in iOS's
 320x480 pixels). Leave out `--attach` to send a kernel first; times then count
 from the moment it is sent. When iOS has turned its screen off, Home or Power

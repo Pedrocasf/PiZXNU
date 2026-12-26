@@ -12,7 +12,7 @@ image (build\kernel.img). The port defaults to the Pi's USB serial device
 (USB ID 1209:0001). If a PiZXNU kernel is running, piload asks it to reset
 ("PZXR") and waits for PiBoot's load window. Protocol: boot/piboot/loader.c.
 -Attach sends nothing and joins the kernel that is running. -Touch opens a
-window that stands for the iPod's screen: the mouse is a finger.
+window with the iPod's screen: the mouse is a finger.
 With -Relay the console goes to and from tools/piload.py, which also shares
 the computer's network with the Pi (tools/piload --net).
 The Pi has no clock, so piload tells it the time (UTC) every 10 seconds.
@@ -52,6 +52,8 @@ function Find-PiPort {
 }
 
 $script:sp = $null
+$script:screen = $null     # the picture in the window of -Touch
+$script:screenNext = Get-Date
 $script:busyNoted = $false
 function Open-Pi([double]$timeout) {
     $end = (Get-Date).AddSeconds($timeout)
@@ -65,8 +67,10 @@ function Open-Pi([double]$timeout) {
                 $p.ReadTimeout = 50
                 $p.WriteTimeout = 5000
                 $p.WriteBufferSize = 65536
+                $p.ReadBufferSize = 262144
                 $p.Open()
                 $script:sp = $p
+                if ($script:screen) { $script:screen.NeedAll = $true }
                 Start-Sleep -Milliseconds 300   # let the arrival's own events land
                 Clear-DevEvents
                 return $true
@@ -123,6 +127,7 @@ function Read-Pi([int]$ms) {
         if ($n -gt 0) {
             $buf = New-Object byte[] $n
             $got = $script:sp.Read($buf, 0, $n)
+            if ($script:screen) { $buf = $script:screen.Filter($buf, $got); $got = $buf.Length }
             $script:pending += $latin1.GetString($buf, 0, $got)
             while (($i = $script:pending.IndexOf("`n")) -ge 0) {
                 $line = $script:pending.Substring(0, $i + 1)
@@ -286,7 +291,7 @@ function Key-Special($e) {
 if ($Touch) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $script:form = New-Object System.Windows.Forms.Form
-    $script:form.Text = "PiZXNU touch and keyboard"
+    $script:form.Text = "PiZXNU"
     $script:form.KeyPreview = $true
     $script:form.Add_KeyDown({ param($s, $e)
         $keys = Key-Special $e
@@ -298,7 +303,10 @@ if ($Touch) {
     $script:form.FormBorderStyle = "FixedSingle"
     $script:form.MaximizeBox = $false
     $script:form.ClientSize = New-Object System.Drawing.Size 480, 770
-    $panel = New-Object System.Windows.Forms.Panel
+    # The kernel sends its picture while it is asked for it every 2 seconds.
+    Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition `
+        ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'pi_screen.cs')))
+    $panel = $script:screen = New-Object PiScreen
     $panel.Size = New-Object System.Drawing.Size 480, 720
     $panel.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 36)
     $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
@@ -353,7 +361,9 @@ function Move-Relay {
     $n = [Math]::Min($script:sp.BytesToRead, $script:serialIn.Length)
     if ($n -gt 0) {
         $n = $script:sp.Read($script:serialIn, 0, $n)
-        $script:bridge.Write($script:serialIn, 0, $n)
+        $bytes = $script:serialIn
+        if ($script:screen) { $bytes = $script:screen.Filter($bytes, $n); $n = $bytes.Length }
+        if ($n) { $script:bridge.Write($bytes, 0, $n) }
         $busy = $true
     }
     if ($tcp.Available -gt 0) {
@@ -390,7 +400,13 @@ try {
                 if (-not $script:form.Visible) {
                     # Unplug the keyboard, so that iOS shows its own again.
                     if ($script:keyUsed) { $script:sp.Write([char]0x10 + "h00000") }
+                    $script:sp.Write([char]0x10 + "s00000000")
                     break
+                }
+                if ($script:screen.NeedAll -or (Get-Date) -ge $script:screenNext) {
+                    $script:sp.Write([char]0x10 + $(if ($script:screen.NeedAll) { "s00000002" } else { "s00000001" }))
+                    $script:screen.NeedAll = $false
+                    $script:screenNext = (Get-Date).AddSeconds(2)
                 }
                 while ($script:touchOut.Count) { $script:sp.Write($script:touchOut.Dequeue()) }
                 if ($script:touchMove) { $script:sp.Write($script:touchMove); $script:touchMove = $null }
