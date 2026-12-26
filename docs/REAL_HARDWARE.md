@@ -189,7 +189,7 @@ The weather comes from Open-Meteo, and prices, charts and news from Yahoo
 Finance. They see your internet address and the cities and stocks in the two
 apps. Yahoo's service isn't an official one and may stop working. Market value,
 price/earnings and dividend stay empty, and so does YHOO, which no longer
-exists. Links open in Safari and need `--net-https`. Of Apple's other online
+exists. For °C, tap the ⓘ in Weather. Links open in Safari and need `--net-https`. Of Apple's other online
 apps, Maps works; YouTube and the App Store don't, as their servers have
 changed.
 

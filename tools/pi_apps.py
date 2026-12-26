@@ -28,7 +28,8 @@ WEATHER = "https://api.open-meteo.com/v1/forecast?"
 PLACES = "https://geocoding-api.open-meteo.com/v1/search?"
 CHART = "https://query1.finance.yahoo.com/v8/finance/chart/"
 SEARCH = "https://query1.finance.yahoo.com/v1/finance/search?"
-KEEP = 60                       # seconds an answer is used again
+KEEP = 60                       # seconds an answer is used again,
+KEEP_DAYS = 600                 # and one that only has whole days
 MOST = 40                       # places or symbols in one question
 DAYS = 6                        # Weather takes six or nothing
 
@@ -80,6 +81,8 @@ class Apps:
         self.log = log or (lambda text: None)
         self.fetch = fetch or self.download
         self.kept, self.lock = {}, threading.Lock()
+        self.span = "6m"        # the chart looked at last; Stocks starts with this
+        self.behind = concurrent.futures.ThreadPoolExecutor(4)
 
     @staticmethod
     def download(url):
@@ -87,17 +90,40 @@ class Apps:
         with urllib.request.urlopen(request, timeout=12) as f:
             return json.loads(f.read(8 << 20))
 
-    def get(self, url, **query):
+    def get(self, url, keep=KEEP, **query):
+        """The answer to a question; asked once, also for several at a time."""
         url += urllib.parse.urlencode(query)
         now = time.monotonic()
         with self.lock:
-            self.kept = {k: v for k, v in self.kept.items() if now - v[0] < KEEP}
-            if url in self.kept:
-                return self.kept[url][1]
-        data = self.fetch(url)
-        with self.lock:
-            self.kept[url] = now, data
+            self.kept = {k: v for k, v in self.kept.items() if now < v[0]}
+            known = self.kept.get(url)
+            if known is None:
+                answer = concurrent.futures.Future()
+                self.kept[url] = now + keep, answer
+        if known is not None:
+            return known[1].result(30)
+        try:
+            data = self.fetch(url)
+        except BaseException as e:
+            # That there is no such thing is an answer, too.
+            if getattr(e, "code", None) != 404:
+                with self.lock:
+                    self.kept.pop(url, None)
+            answer.set_exception(e)
+            raise
+        answer.set_result(data)
         return data
+
+    def ahead(self, symbols):
+        """Get the charts of the listed stocks before they are tapped."""
+        def work(symbol):
+            try:
+                self.history(symbol, *RANGES[self.span])
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                pass
+
+        for symbol in symbols[:MOST]:
+            self.behind.submit(work, symbol)
 
     def each(self, work, items):
         """work() for all at once; those that fail are left out."""
@@ -111,7 +137,7 @@ class Apps:
         items = items[:MOST]
         if not items:
             return []
-        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
             return [r for r in pool.map(one, items) if r is not None]
 
     def page(self, method, path, body):
@@ -204,7 +230,8 @@ class Apps:
     def history(self, symbol, span, step):
         if not SYMBOL.fullmatch(symbol):
             raise ValueError("not a symbol")
-        data = self.get(CHART + urllib.parse.quote(symbol, safe="") + "?", range=span, interval=step)
+        data = self.get(CHART + urllib.parse.quote(symbol, safe="") + "?",
+                        KEEP if step.endswith("m") else KEEP_DAYS, range=span, interval=step)
         data = data["chart"]["result"][0]
         columns = data["indicators"]["quote"][0]
         return data["meta"], [
@@ -219,10 +246,12 @@ class Apps:
         symbols = [urllib.parse.unquote(e.text or "") for e in query.iter("symbol")]
         found.extend(self.each(lambda s: self.quote(s, parts), symbols))
         found.set("count", str(len(found)))
+        self.ahead(symbols)
         return top
 
     @staticmethod
     def short(symbol, name):
+        name = " ".join((name or "").split())
         return SHORT.get(symbol) or symbol.startswith("^") and name or symbol
 
     def quote(self, symbol, parts):
@@ -264,6 +293,7 @@ class Apps:
         span = query.findtext("range")
         symbol = urllib.parse.unquote(query.findtext("symbol") or "")
         meta, points = self.history(symbol, *RANGES[span])
+        self.span = span
         session = meta["currentTradingPeriod"]["regular"]
         if span == "1d" and meta.get("tradingPeriods"):
             session = meta["tradingPeriods"][0][0]      # the day that is shown
@@ -280,7 +310,12 @@ class Apps:
     def symbols(self, query):
         top, found = answer()
         phrase = (query.findtext("phrase") or "").strip()
-        if phrase:
+        if query.findtext("count") == "1" and SYMBOL.fullmatch(phrase):
+            # Stocks asks this about each one it lists, one after the other;
+            # quotes() has it already.
+            found.extend(self.each(
+                lambda s: self.quote(s, {"name", "sname", "exchange"}), [phrase]))
+        elif phrase:
             data = self.get(SEARCH, q=phrase[:60], quotesCount=20, newsCount=0)
             for q in data.get("quotes", []):
                 if SYMBOL.fullmatch(q.get("symbol", "")):
