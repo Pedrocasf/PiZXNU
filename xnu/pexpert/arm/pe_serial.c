@@ -12,6 +12,7 @@
 #include <pexpert/arm/usbserial.h>
 #include <pexpert/arm/console_input.h>
 #include <pexpert/arm/console_net.h>
+#include <pexpert/arm/console_screen.h>
 
 int  serial_init(void);
 void serial_putc(char c);
@@ -238,6 +239,84 @@ out:
 	return sent;
 }
 
+/* The screen (pexpert/arm/console_screen.h). */
+#define SCREEN_SILENCE	600	/* ticks */
+#define SCREEN_QUEUE	8192u	/* bytes on their way, at most, for the next */
+
+static pe_arm_screen_handler_t	screen_handler;
+static void	*screen_context;
+static int	screen_wanted, screen_from;
+static uint32_t	screen_idle;
+
+static void
+screen_request(int wanted, int from)
+{
+	if (wanted && !screen_wanted)
+		wanted = 2;
+	screen_idle = 0;
+	screen_from = from;
+	screen_wanted = wanted != 0;
+	if (screen_handler)
+		screen_handler(screen_context, wanted);
+}
+
+void
+pe_arm_set_screen_handler(pe_arm_screen_handler_t handler, void *context)
+{
+	uint32_t s = irq_off();
+
+	screen_handler = handler;
+	screen_context = context;
+	if (screen_wanted)
+		handler(context, 2);
+	irq_restore(s);
+}
+
+int
+pe_arm_screen_send(const uint8_t *data, uint32_t length)
+{
+	static uint32_t empty;		/* the USB queue's size */
+	uint8_t head[4], tail[2];
+	uint32_t s, i, crc;
+	int sent = 1;
+
+	if (length > PE_ARM_SCREEN_MAX)
+		return 1;
+	head[0] = PE_ARM_INPUT_ESCAPE;
+	head[1] = 's';
+	head[2] = (uint8_t)length;
+	head[3] = (uint8_t)(length >> 8);
+	crc = crc32(0, data, length);
+	tail[0] = (uint8_t)crc;
+	tail[1] = (uint8_t)(crc >> 8);
+	s = irq_off();
+	if (!screen_wanted)
+		goto out;
+	if (screen_from == FROM_UART) {
+		for (i = 0; i < sizeof(head); i++)
+			serial_putc((char)head[i]);
+		for (i = 0; i < length; i++)
+			serial_putc((char)data[i]);
+		for (i = 0; i < sizeof(tail); i++)
+			serial_putc((char)tail[i]);
+		goto out;
+	}
+	if (usbser_room() > empty)
+		empty = usbser_room();
+	if (empty - usbser_room() > SCREEN_QUEUE ||
+	    usbser_room() < length + 6 + NET_LOG_ROOM) {
+		sent = 0;
+	} else {
+		(void)usbser_write(head, sizeof(head));
+		(void)usbser_write(data, length);
+		(void)usbser_write(tail, sizeof(tail));
+	}
+	usbser_poll();
+out:
+	irq_restore(s);
+	return sent;
+}
+
 /* A byte of a frame. */
 static void
 net_byte(struct source *from, uint8_t c)
@@ -288,7 +367,8 @@ input_command(struct source *from, int c)
 		return 0;
 	if (from->kind == 1) {
 		from->kind = (c == 't' || c == 'u' || c == 'k' || c == 'h' ||
-		    c == 'c' || c == 'l' || c == 'n') ? (uint8_t)c : 0;
+		    c == 'c' || c == 'l' || c == 'n' || c == 's') ?
+		    (uint8_t)c : 0;
 		from->digits = 0;
 		from->value = 0;
 		from->frame_got = 0;
@@ -309,6 +389,10 @@ input_command(struct source *from, int c)
 	if (from->kind == 'l') {
 		from->kind = 0;
 		net_link(from->value != 0, (int)(from - sources));
+		return 1;
+	} else if (from->kind == 's') {
+		from->kind = 0;
+		screen_request((int)(from->value & 3), (int)(from - sources));
 		return 1;
 	} else if (from->kind == 'k' || from->kind == 'h') {
 		in.kind = from->kind == 'k' ? PE_ARM_INPUT_KEY :
@@ -429,6 +513,8 @@ pe_arm_console_tick(void)
 			from->kind = 0;
 	if (net_up && ++net_idle > NET_SILENCE)
 		net_link(0, net_from);
+	if (screen_wanted && ++screen_idle > SCREEN_SILENCE)
+		screen_request(0, screen_from);
 	status = status_wanted;
 	status_wanted = 0;
 	return status;

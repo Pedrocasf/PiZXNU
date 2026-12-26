@@ -22,6 +22,7 @@ import zlib
 
 ESCAPE = b"\x10"
 FRAME_MIN, FRAME_MAX = 14, 1514
+SCREEN_MAX = 17000                      # pexpert/arm/console_screen.h
 LINK_EVERY = 2              # seconds between two "the network is up"
 
 ROUTER_MAC = bytes.fromhex("02506950430a")
@@ -47,6 +48,7 @@ class Frames:
 
     def __init__(self):
         self.buf = b""
+        self.screen = []                # parts of the picture (pi_screen.py)
         self.since = 0
         self.bad = 0
 
@@ -64,12 +66,14 @@ class Frames:
             self.buf = self.buf[at:]
             if len(self.buf) == 1:
                 break
-            size = 0
-            if self.buf[1:2] == b"n":
+            size, most, kind = 0, FRAME_MAX, self.buf[1:2]
+            if kind == b"s":
+                most = SCREEN_MAX
+            if kind in (b"n", b"s"):
                 if len(self.buf) < 4:
                     break
                 size = struct.unpack("<H", self.buf[2:4])[0]
-            if not FRAME_MIN <= size <= FRAME_MAX:
+            if not FRAME_MIN <= size <= most:
                 text += self.buf[:1]
                 self.buf = self.buf[1:]
                 continue
@@ -77,7 +81,7 @@ class Frames:
                 break
             frame = self.buf[4:4 + size]
             if self.buf[4 + size:6 + size] == struct.pack("<H", zlib.crc32(frame) & 0xFFFF):
-                frames.append(frame)
+                (frames if kind == b"n" else self.screen).append(frame)
                 self.buf = self.buf[6 + size:]
             else:
                 self.bad += 1
