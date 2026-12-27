@@ -142,11 +142,13 @@ END
         -o build/engine/GLRendererFloatPi &
     $sdk/cc $flags user/gles/cube/main.c -L$sdk -lOpenGLES -lUIKit \
         -lCoreFoundation -lFoundation -lobjc -o build/cube &
+    $sdk/cc $flags user/gles/installer/main.c -L$sdk -lUIKit \
+        -lCoreFoundation -lFoundation -lobjc -o build/installer &
     $sdk/c++ build/eagltest.o -L$sdk -lOpenGLES -lIOSurface -lCoreFoundation \
         -lFoundation -lobjc -o build/eagltest &
     for job in $(jobs -p); do wait "$job"; done
 }
-for made in build/gltest build/eagltest build/cube build/engine/{GLEngine,GLRendererFloatPi}; do
+for made in build/gltest build/eagltest build/{cube,installer} build/engine/{GLEngine,GLRendererFloatPi}; do
     cp "$made" "$made.full"
     tools/prefix/bin/arm-apple-darwin10-strip -S -x "$made"
     echo "Wrote $made: $(stat -c %s "$made") bytes"

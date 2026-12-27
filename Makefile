@@ -26,6 +26,8 @@
 #                      sdcard-ios makes it, with the OpenGL ES engine
 #   make app-image APP=<some.app>  build/kernel.app.img: iOS with an app in
 #                      place of YouTube, from a ramdisk
+#   make install-image APP=<some.app>  the same with an app that installs that
+#                      one on the card
 #   make cube-image    build/kernel.cube.img: all of iOS with that engine, and an
 #                      app that turns a cube behind the YouTube icon
 #   make systest-image  build/kernel.sys.img: the same test for a real Pi
@@ -94,7 +96,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image app-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image app-image install-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -311,6 +313,18 @@ $(BUILD)/piboot/main_app.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpe
 
 $(BUILD)/piboot_app.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_app.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
 	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+# An app that installs APP for good: user/gles/installer.
+install-image: $(BUILD)/gltest
+	@test -f "$(APP)/Info.plist" || { echo "APP=<some.app>, please"; exit 1; }
+	mkdir -p $(BUILD)/engine/Installer.app
+	test ! -e $(BUILD)/engine/Installer.app/payload || rm -r $(BUILD)/engine/Installer.app/payload
+	mkdir $(BUILD)/engine/Installer.app/payload
+	cp user/gles/installer/Info.plist $(BUILD)/engine/Installer.app
+	cp $(BUILD)/installer $(BUILD)/engine/Installer.app/YouTube
+	cp -R "$(APP)" $(BUILD)/engine/Installer.app/payload
+	find $(BUILD)/engine/Installer.app/payload -type f | wc -l > $(BUILD)/engine/Installer.app/count
+	$(MAKE) app-image APP=$(BUILD)/engine/Installer.app
 
 app-image: full
 	$(MAKE) $(BUILD)/piboot_app.elf

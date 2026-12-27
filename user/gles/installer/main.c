@@ -1,0 +1,274 @@
+/*
+ * PiZXNU: an app for iOS 4.2.1 that installs another, the one in the folder
+ * "payload" of its own bundle, where iOS keeps those from the App Store:
+ * /var/mobile/Applications/<a UUID>/<some.app>. It copies the files as the
+ * user that all apps run as, then puts away iOS's list of apps, which iOS
+ * makes again when it starts next. Run it from a ramdisk: make install-image.
+ *
+ * It overwrites nothing. The copy gets its name only when it is complete.
+ */
+#include <pzlibc.h>
+#include <stdbool.h>
+#include "../objc.h"
+
+extern int	UIApplicationMain(int argc, char **argv, id class, id delegate);
+
+/* The directory entries of iOS, which has only the kind with 64 bits. */
+struct entry {
+	uint32_t	number[2], offset[2];
+	uint16_t	length, name_length;
+	uint8_t		type;
+	char		name[1024];
+};
+extern void		*opendir(const char *path);
+extern struct entry	*readdir(void *directory);
+extern int		closedir(void *directory);
+extern int		fsync(int file);
+#define ENTRY_FOLDER	4
+#define ENTRY_FILE	8
+
+#define APPS	"/var/mobile/Applications"
+#define LIST	"/var/mobile/Library/Caches/com.apple.mobile.installation.plist"
+/* Always the same, so that a second run finds the first. */
+#define HOME	APPS "/50695A58-4E55-4000-8000-000000000001"
+
+struct rect {
+	float	x, y, width, height;
+};
+
+static id		label;
+static char		bundle[1024], status[160] = "Starting...";
+static volatile int	files, kilobytes;
+static volatile bool	finished;
+
+static void
+say(const char *format, ...)
+{
+	char line[1200];
+	va_list list;
+	int console = open("/dev/console", O_WRONLY);
+
+	va_start(list, format);
+	vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	if (console >= 0) {
+		(void)write(console, line, strlen(line));
+		close(console);
+	}
+}
+
+static bool
+failed(const char *what, const char *path)
+{
+	int error = errno;
+
+	say("install: FAILED, cannot %s %s: error %d\n", what, path, error);
+	snprintf(status, sizeof(status), "Cannot %s a file (error %d)", what,
+	    error);
+	return false;
+}
+
+static bool
+copy_file(const char *from, const char *to)
+{
+	static char buffer[65536], again[65536];
+	struct stat info;
+	int in = open(from, O_RDONLY), out, n = -1;
+	bool ok = true;
+
+	if (in < 0 || fstat(in, &info) != 0)
+		return failed("read", from);
+	out = open(to, O_RDWR | O_CREAT | O_EXCL, info.st_mode & 0777);
+	if (out < 0) {
+		failed("make", to);
+		close(in);
+		return false;
+	}
+	while (ok && (n = (int)read(in, buffer, sizeof(buffer))) > 0) {
+		ok = write(out, buffer, (size_t)n) == n;
+		kilobytes += n / 1024;
+	}
+	if (!ok || n < 0 || fsync(out) != 0)
+		ok = failed("write", to);
+	/* Compared with what the file has now. */
+	if (ok) {
+		lseek(in, 0, SEEK_SET);
+		lseek(out, 0, SEEK_SET);
+		while (ok && (n = (int)read(in, buffer, sizeof(buffer))) > 0)
+			ok = read(out, again, sizeof(again)) == n &&
+			    memcmp(buffer, again, (size_t)n) == 0;
+		if (!ok || n < 0)
+			ok = failed("check", to);
+	}
+	close(in);
+	if (close(out) != 0 && ok)
+		ok = failed("close", to);
+	files++;
+	return ok;
+}
+
+static bool
+copy_folder(const char *from, const char *to)
+{
+	void *directory = opendir(from);
+	struct entry *e;
+	bool ok = true;
+
+	if (directory == NULL)
+		return failed("open", from);
+	if (mkdir(to, 0755) != 0) {
+		closedir(directory);
+		return failed("make", to);
+	}
+	while (ok && (e = readdir(directory)) != NULL) {
+		char a[1024], b[1024];
+
+		if (strcmp(e->name, ".") == 0 || strcmp(e->name, "..") == 0)
+			continue;
+		snprintf(a, sizeof(a), "%s/%s", from, e->name);
+		snprintf(b, sizeof(b), "%s/%s", to, e->name);
+		if (e->type == ENTRY_FOLDER)
+			ok = copy_folder(a, b);
+		else if (e->type == ENTRY_FILE)
+			ok = copy_file(a, b);
+		else
+			ok = failed("understand", a);
+	}
+	closedir(directory);
+	return ok;
+}
+
+static void *
+install(void *unused)
+{
+	static const char *const folders[] = {
+		"Documents", "Library", "Library/Caches",
+		"Library/Preferences", "tmp"
+	};
+	char from[1100], partial[] = HOME ".partial", path[1200];
+	struct stat info;
+	int list, expected = 0;
+	unsigned i;
+
+	(void)unused;
+	snprintf(from, sizeof(from), "%s/payload", bundle);
+	if (stat(HOME, &info) == 0) {
+		say("install: it is there already\n");
+		snprintf(status, sizeof(status), "It is installed already.");
+		finished = true;
+		return NULL;
+	}
+	if (stat(partial, &info) == 0) {
+		say("install: FAILED, %s is left from before\n", partial);
+		snprintf(status, sizeof(status), "An unfinished copy is there.");
+		finished = true;
+		return NULL;
+	}
+	snprintf(path, sizeof(path), "%s/count", bundle);
+	list = open(path, O_RDONLY);
+	if (list >= 0) {
+		char text[16] = "";
+
+		(void)read(list, text, sizeof(text) - 1);
+		close(list);
+		expected = atoi(text);
+	}
+	say("install: copying %d files\n", expected);
+	if (copy_folder(from, partial)) {
+		bool ok = true;
+
+		for (i = 0; ok && i < sizeof(folders) / sizeof(folders[0]); i++) {
+			snprintf(path, sizeof(path), "%s/%s", partial, folders[i]);
+			ok = mkdir(path, 0755) == 0 || failed("make", path);
+		}
+		if (ok && (files != expected || files == 0))
+			ok = failed("find every", from);
+		if (ok && rename(partial, HOME) != 0)
+			ok = failed("name", HOME);
+		/* Only now: iOS then has to look what is there. */
+		if (ok && stat(LIST, &info) == 0 &&
+		    rename(LIST, LIST ".before") != 0)
+			ok = failed("put away", LIST);
+		sync();
+		if (ok) {
+			say("install: done, %d files, %d KB\n", files, kilobytes);
+			snprintf(status, sizeof(status),
+			    "Done. Restart the iPod.");
+		}
+	}
+	finished = true;
+	return NULL;
+}
+
+static void
+show(id self, SEL name, id timer)
+{
+	char text[256];
+
+	(void)self; (void)name; (void)timer;
+	if (finished)
+		snprintf(text, sizeof(text), "%s", status);
+	else
+		snprintf(text, sizeof(text), "Installing: %d MB",
+		    kilobytes / 1024);
+	((void (*)(id, SEL, id))objc_msgSend)(label,
+	    sel_registerName("setText:"),
+	    CFStringCreateWithCString(NULL, text, 0x600));
+}
+
+static id
+with_frame(const char *class, struct rect frame)
+{
+	return ((id (*)(id, SEL, struct rect))objc_msgSend)(
+	    PLAIN(objc_getClass(class), "alloc"),
+	    sel_registerName("initWithFrame:"), frame);
+}
+
+static void
+send(id object, const char *name, id value)
+{
+	((void (*)(id, SEL, id))objc_msgSend)(object, sel_registerName(name),
+	    value);
+}
+
+static void
+launched(id self, SEL name, id application)
+{
+	id window = with_frame("UIWindow", (struct rect){ 0, 0, 320, 480 });
+	pthread_t thread;
+
+	(void)name;
+	/* Not to be stopped halfway by the screen's going off. */
+	send(application, "setIdleTimerDisabled:", (id)1);
+	label = with_frame("UILabel", (struct rect){ 10, 200, 300, 60 });
+	send(label, "setTextAlignment:", (id)1);
+	send(window, "addSubview:", label);
+	PLAIN(window, "makeKeyAndVisible");
+	((id (*)(id, SEL, double, id, SEL, id, signed char))objc_msgSend)(
+	    objc_getClass("NSTimer"), sel_registerName(
+	    "scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
+	    0.5, self, sel_registerName("show:"), NULL, 1);
+	if (pthread_create(&thread, NULL, install, NULL) != 0)
+		say("install: FAILED, no thread\n");
+}
+
+int
+main(int argc, char **argv)
+{
+	id class;
+	char *slash;
+
+	(void)PLAIN(PLAIN(objc_getClass("NSAutoreleasePool"), "alloc"), "init");
+	strlcpy(bundle, argv[0], sizeof(bundle));
+	slash = strrchr(bundle, '/');
+	if (slash != NULL)
+		*slash = 0;
+	class = objc_allocateClassPair(objc_getClass("NSObject"),
+	    "InstallDelegate", 0);
+	class_addMethod(class, sel_registerName(
+	    "applicationDidFinishLaunching:"), (void *)launched, "v@:@");
+	class_addMethod(class, sel_registerName("show:"), (void *)show, "v@:@");
+	objc_registerClassPair(class);
+	return UIApplicationMain(argc, argv, NULL,
+	    CFStringCreateWithCString(NULL, "InstallDelegate", 0x600));
+}
