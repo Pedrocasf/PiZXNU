@@ -772,6 +772,25 @@ when phase 5 starts.
      zone or `--time-zone`; on an older card, setting the zone in Settings >
      General > Date & Time makes it. iOS's rules are from 2010: Brazil still
      has summer time in them, so use America/Recife there, for one.
+   - Boot argument `profile=1` prints where the processor is, 100 times a
+     second, to the USB console. `tools/profile.py` adds up a log of it by
+     process, function or thread, or over time (`--timeline 5`).
+   - What it showed of Minecraft PE making a world, on a Pi Zero (three
+     minutes: 166 s of making, 14 s of saving). The processor is never idle;
+     the card matters only for the saving.
+     - The processor runs at 700 MHz and the bus at 250 MHz: the firmware
+       leaves it to the system to ask for the Zero's 1000 MHz, and nothing
+       here does yet. In a trial with the firmware's "turbo" tag (0x38009),
+       making took 85 s and saving 10 s.
+     - SpringBoard takes 37% (26% in the trial), by putting the game's
+       picture on the screen in software. The picture lies on its side, so
+       CoreAnimation's `image_sampler` reads down its columns. Over half of
+       SpringBoard's samples are at the one load of a pixel, which looks
+       like a cache miss for almost each.
+     - The game's own thread for it takes about half. It is Thumb code, which
+       has no VFP instructions on ARMv6, so each sum of floats is a call.
+   - `BCM2835SDHCI` waits for the card with the processor busy: about 25% of
+     it for some 40 s, while a new world is written out after the saving.
    - The battery is `PiPowerSource`, an `IOPMPowerSource` that is always full
      and on mains power. The class's own `init()` takes no personality, and
      matching calls the other one; without it no property is published.

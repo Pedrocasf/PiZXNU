@@ -19,6 +19,7 @@
 #include <arm/rtclock.h>
 #include <arm/bcm2835_timer.h>
 #include <pexpert/arm/bcm2835.h>
+#include <pexpert/arm/usbserial.h>
 
 #define TICK_US		10000		/* 100 times a second */
 
@@ -49,6 +50,47 @@ say(const char *fmt, ...)
 	va_start(ap, fmt);
 	_doprnt(fmt, &ap, put, 16);
 	va_end(ap);
+}
+
+/*
+ * With the boot argument profile=1: where the processor is, 100 times a
+ * second, to the USB console only, since the serial line is too slow for it.
+ * "PF process kind pc lr user-pc user-lr thread", kind being i(dle), u(ser) or
+ * k(ernel). tools/profile.py adds it up.
+ */
+int	arm_profile;
+
+static void
+put_usb(char c)
+{
+	usbser_putc(c);
+}
+
+static void
+say_usb(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	_doprnt(fmt, &ap, put_usb, 16);
+	va_end(ap);
+}
+
+static void
+sample(arm_saved_state_t *state)
+{
+	thread_t self = current_thread();
+	task_t task = self->task;
+	arm_saved_state_t *user = self->machine.upcb;
+	int user_mode = (state->cpsr & 0x1F) == 0x10;
+
+	say_usb("PF %d %c %x %x %x %x %x\r\n",
+	    task && task->bsd_info ? proc_pid(task->bsd_info) : 0,
+	    (self->state & TH_IDLE) ? 'i' : user_mode ? 'u' : 'k',
+	    state->pc | ((state->cpsr >> 5) & 1), state->lr,
+	    user != NULL && !user_mode ? user->pc : 0,
+	    user != NULL && !user_mode ? user->lr : 0,
+	    (uint32_t)self);
 }
 
 static void
@@ -112,6 +154,8 @@ void
 arm_console_tick_intr(arm_saved_state_t *state)
 {
 	arm_systimer_ack(SYSTIMER_CS_M3);
+	if (arm_profile)
+		sample(state);
 	if (pe_arm_console_tick())
 		report(state);
 	arm_systimer_write_compare(3, (uint32_t)arm_systimer_now() + TICK_US);
