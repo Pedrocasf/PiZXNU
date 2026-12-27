@@ -5,6 +5,11 @@
  * user that all apps run as, then puts away iOS's list of apps, which iOS
  * makes again when it starts next. Run it from a ramdisk: make install-image.
  *
+ * Launch Services keeps its own list, for an app's icon among other things,
+ * and makes it only once. Apple's installer tells it of each app, and so does
+ * this one, of all in that folder. An app without that has a white icon; to
+ * mend it, run its installer again.
+ *
  * It overwrites no app and none of an app's files, and refuses an app that is
  * there already. The copy gets its name only when it is complete. The files
  * "home", "name", "count" and "size" beside the payload have the app's UUID,
@@ -190,6 +195,62 @@ installed(const char *app)
 	return found;
 }
 
+/*
+ * Tell Launch Services of each installed app. It does no harm to an app that
+ * it knows. The number of apps, or -1.
+ */
+static int
+register_apps(void)
+{
+	id workspace = PLAIN(objc_getClass("LSApplicationWorkspace"),
+	    "defaultWorkspace");
+	void *homes = opendir(APPS), *home;
+	struct entry *e;
+	int count = 0;
+
+	if (homes == NULL || workspace == NULL) {
+		say("install: FAILED, no Launch Services\n");
+		if (homes != NULL)
+			closedir(homes);
+		return -1;
+	}
+	while ((e = readdir(homes)) != NULL) {
+		char path[1100];
+
+		if (e->name[0] == '.' || strstr(e->name, ".partial") != NULL)
+			continue;
+		snprintf(path, sizeof(path), APPS "/%s", e->name);
+		home = opendir(path);
+		while (home != NULL && (e = readdir(home)) != NULL) {
+			size_t length = strlen(e->name);
+			char app[1400];
+			id url;
+
+			if (length < 5 ||
+			    strcmp(e->name + length - 4, ".app") != 0)
+				continue;
+			snprintf(app, sizeof(app), "%s/%s", path, e->name);
+			url = ((id (*)(id, SEL, id))objc_msgSend)(
+			    objc_getClass("NSURL"),
+			    sel_registerName("fileURLWithPath:"),
+			    CFStringCreateWithCString(NULL, app, 0x08000100));
+			if (((signed char (*)(id, SEL, id))objc_msgSend)(
+			    workspace, sel_registerName("registerApplication:"),
+			    url)) {
+				say("install: registered %s\n", e->name);
+				count++;
+			} else {
+				say("install: FAILED to register %s\n",
+				    e->name);
+			}
+		}
+		if (home != NULL)
+			closedir(home);
+	}
+	closedir(homes);
+	return count;
+}
+
 static void *
 install(void *unused)
 {
@@ -205,6 +266,7 @@ install(void *unused)
 	unsigned i;
 
 	(void)unused;
+	(void)PLAIN(PLAIN(objc_getClass("NSAutoreleasePool"), "alloc"), "init");
 	snprintf(from, sizeof(from), "%s/payload", bundle);
 	if (!note("home", uuid, sizeof(uuid)) || !note("name", app, sizeof(app)) ||
 	    !note("count", count, sizeof(count)) ||
@@ -218,7 +280,11 @@ install(void *unused)
 	snprintf(partial, sizeof(partial), "%s.partial", home);
 	if (installed(app) || stat(home, &info) == 0) {
 		say("install: it is there already\n");
-		snprintf(status, sizeof(status), "It is installed already.");
+		i = register_apps() > 0;
+		sync();
+		snprintf(status, sizeof(status), i ?
+		    "Installed already, icon mended." :
+		    "It is installed already.");
 		finished = true;
 		return NULL;
 	}
@@ -257,6 +323,8 @@ install(void *unused)
 		if (ok && stat(LIST, &info) == 0 &&
 		    rename(LIST, LIST ".before") != 0)
 			ok = failed("put away", LIST);
+		if (ok)
+			(void)register_apps();
 		sync();
 		if (ok) {
 			say("install: done, %d files, %d KB\n", files, kilobytes);

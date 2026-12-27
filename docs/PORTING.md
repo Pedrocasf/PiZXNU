@@ -1046,6 +1046,14 @@ when phase 5 starts.
      from the card alone. The installer makes a folder for each app from its
      bundle identifier, refuses an app that is there already, and leaves 16 MB
      free. Minecraft PE was installed beside the first game this way.
+   - Launch Services has a list of its own
+     (`/var/mobile/Library/Caches/com.apple.LaunchServices-032.csstore`), and
+     SpringBoard gets an app's icon through it, by its bundle identifier.
+     `lsd` fills it only when it is new; later apps come from `installd`.
+     Both games had white icons without that. The installer now registers all
+     apps in that folder (`registerApplication:` of
+     `LSApplicationWorkspace`), also when its own app is there already, so
+     running it once more mended them after the next start.
    - The first app of others that draws with the engine is Minecraft PE 0.6.1,
      with OpenGL ES 1.1: on a Pi Zero its menus, a new world, walking, the fog
      under water and a saved world work. Making the world took about three
