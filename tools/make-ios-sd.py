@@ -54,6 +54,11 @@ DATA_DIRS += [("mobile/Library/" + p, 0o700, MOBILE) for p in (
 
 CATALOG_NODES = 256
 
+# The link that names the time zone. Without it every program that asks for the
+# zone compares some 600 files first, which takes seconds on a Pi Zero.
+ZONES = "/usr/share/zoneinfo/"
+ZONE_FOLDER, ZONE_LINK = "db/timezone", "localtime"
+
 
 def folder(cnid, date, valence, mode, owner):
     rec = bytearray(hfs.catalog_folder_record(cnid, date, valence))
@@ -61,8 +66,14 @@ def folder(cnid, date, valence, mode, owner):
     return bytes(rec)
 
 
-def data_volume(size_mb):
-    """An HFS+ volume that holds the directories in DATA_DIRS."""
+def time_zone():
+    """This computer's, or else none."""
+    path = os.path.realpath("/etc/localtime")
+    return path.partition("/zoneinfo/")[2] or "UTC"
+
+
+def data_volume(size_mb, zone):
+    """An HFS+ volume with the directories in DATA_DIRS and the time zone."""
     bs = hfs.BLOCK_SIZE
     total = size_mb * (1 << 20) // bs
     assert total <= bs * 8, "the bitmap is one block"
@@ -70,7 +81,8 @@ def data_volume(size_mb):
     ids = {"": 2}
     for n, (path, _, _) in enumerate(DATA_DIRS):
         ids[path] = 16 + n
-    children = {}
+    link, link_id = (ZONES + zone).encode(), 16 + len(DATA_DIRS)
+    children = {ZONE_FOLDER: 1}
     for path, _, _ in DATA_DIRS:
         parent = path.rpartition("/")[0]
         children[parent] = children.get(parent, 0) + 1
@@ -84,6 +96,15 @@ def data_volume(size_mb):
         recs.append(((ids[path], ""), hfs.catalog_key(ids[path], ""),
                      hfs.catalog_thread_record(hfs.KHFSPLUS_FOLDER_THREAD_RECORD,
                                                pid, name)))
+    first_free = 4 + CATALOG_NODES
+    rec = bytearray(hfs.catalog_file_record(link_id, date, len(link), first_free, 1))
+    struct.pack_into(">IIBBH", rec, 32, 0, 0, 0, 0, 0o120755)
+    rec[48:56] = b"slnkrhap"
+    pid = ids[ZONE_FOLDER]
+    recs.append(((pid, ZONE_LINK), hfs.catalog_key(pid, ZONE_LINK), bytes(rec)))
+    recs.append(((link_id, ""), hfs.catalog_key(link_id, ""),
+                 hfs.catalog_thread_record(hfs.KHFSPLUS_FILE_THREAD_RECORD,
+                                           pid, ZONE_LINK)))
     recs.sort(key=lambda r: r[0])
 
     leaves, used = [[]], 14
@@ -109,15 +130,16 @@ def data_volume(size_mb):
         hfs.KBF_BIG_KEYS_MASK | hfs.KBF_VARIABLE_INDEX_KEYS_MASK)
     catalog = header + b"".join(nodes)
 
-    # Blocks: 0 header, 1-2 extents, 3 bitmap, 4... catalog, last: header copy.
-    first_free = 4 + CATALOG_NODES
+    # Blocks: 0 header, 1-2 extents, 3 bitmap, 4... catalog, the link's, last:
+    # header copy.
+    first_free += 1
     bitmap = bytearray(bs)
     for block in list(range(first_free)) + [total - 1]:
         bitmap[block // 8] |= 0x80 >> (block % 8)
     vh = bytearray(hfs.build_volume_header(total, total - first_free - 1, date))
-    struct.pack_into(">II", vh, 32, 0, len(DATA_DIRS))
+    struct.pack_into(">II", vh, 32, 1, len(DATA_DIRS))
     struct.pack_into(">I", vh, 52, first_free)
-    struct.pack_into(">I", vh, 64, 16 + len(DATA_DIRS))
+    struct.pack_into(">I", vh, 64, link_id + 1)
     hfs.write_fork(vh, 112, bs, bs, 1, [(3, 1)])
     hfs.write_fork(vh, 192, 2 * bs, bs, 2, [(1, 2)])
     hfs.write_fork(vh, 272, CATALOG_NODES * bs, 16 * bs, CATALOG_NODES,
@@ -126,6 +148,7 @@ def data_volume(size_mb):
     image[bs:3 * bs] = hfs.build_extents_btree()
     image[3 * bs:4 * bs] = bitmap
     image[4 * bs:4 * bs + len(catalog)] = catalog
+    image[(first_free - 1) * bs:(first_free - 1) * bs + len(link)] = link
     image[1024:1536] = image[-1024:-512] = vh
     return image
 
@@ -196,12 +219,14 @@ def main():
     ap.add_argument("--system", required=True, help="decrypted HFSX image")
     ap.add_argument("--data-mb", type=int, default=64,
                     help="size of the data partition (default: 64, at most 128)")
+    ap.add_argument("--time-zone", default=time_zone(), metavar="ZONE",
+                    help="such as Europe/Paris (default: %(default)s)")
     ap.add_argument("--boot", metavar="DIR",
                     help="also a boot partition with this directory's files")
     ap.add_argument("--output", "-o", required=True)
     args = ap.parse_args()
 
-    data = data_volume(args.data_mb)
+    data = data_volume(args.data_mb, args.time_zone)
     parts, start, boot = [], START, None
     if args.boot:
         boot = fat_volume(args.boot, start)

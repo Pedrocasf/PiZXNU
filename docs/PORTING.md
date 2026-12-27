@@ -729,7 +729,8 @@ when phase 5 starts.
      read-only dictionary and crashes. The platform expert publishes one with
      all sleep timers off.
    - With `systrace`, crashes and `kill()` also log the user call chain
-     ("SC! ... stack"), and "SX" lines tell how each process ended.
+     ("SC! ... stack"), and "SX" lines tell how each process ended
+     and how long it ran. With `systrace_name=nothing` only these come.
      `IOS_SD_WRITE=1` keeps what iOS writes, such as its crash reports; use it
      on a copy of the image.
    - SpringBoard shows its lock screen about 65 s after the start in QEMU.
@@ -763,6 +764,14 @@ when phase 5 starts.
      `PiConsoleHID` sets the calendar if it is 2 seconds off or more. Without
      a PC, mounting an HFS+ volume moves the calendar up to the volume's last
      change (`clock_raise_calendar()`), so time goes on from the last use.
+   - iOS names its time zone with the link /var/db/timezone/localtime. Without
+     it, a program that asks for the zone compares some 600 files, at each
+     start. Minecraft PE then took more than the 20 s that iOS gives an app to
+     start when nothing was in the file cache, such as after leaving a world,
+     and was killed. `tools/make-ios-sd.py` now makes the link, for the PC's
+     zone or `--time-zone`; on an older card, setting the zone in Settings >
+     General > Date & Time makes it. iOS's rules are from 2010: Brazil still
+     has summer time in them, so use America/Recife there, for one.
    - The battery is `PiPowerSource`, an `IOPMPowerSource` that is always full
      and on mains power. The class's own `init()` takes no personality, and
      matching calls the other one; without it no property is published.
