@@ -778,11 +778,15 @@ when phase 5 starts.
    - What it showed of Minecraft PE making a world, on a Pi Zero (three
      minutes: 166 s of making, 14 s of saving). The processor is never idle;
      the card matters only for the saving.
-     - The processor runs at 700 MHz and the bus at 250 MHz: the firmware
-       leaves it to the system to ask for the Zero's 1000 MHz, and nothing
-       here does yet. In a trial with the firmware's "turbo" tag (0x38009),
-       making took 85 s and saving 10 s.
-     - SpringBoard takes 37% (26% in the trial), by putting the game's
+     - The processor ran at 700 MHz: the firmware leaves it to the system to
+       ask for the Zero's 1000 MHz, and nothing did. `BCM2835PlatformExpert`
+       now does, with the firmware's "turbo" tag (0x38009), at each start.
+       With that, making took 85 s and saving 10 to 14 s. In eight
+       minutes at full load the chip got to 48 degrees. The core and 3D
+       clocks stay at 250 MHz. The boot argument
+       `turbo=0` leaves 700 MHz; `clocks=5` logs clocks, temperature and the
+       firmware's note of low voltage and throttling every 5 s.
+     - SpringBoard took 37% (26% at 1000 MHz), by putting the game's
        picture on the screen in software. The picture lies on its side, so
        CoreAnimation's `image_sampler` reads down its columns. Over half of
        SpringBoard's samples are at the one load of a pixel, which looks
@@ -906,6 +910,11 @@ when phase 5 starts.
        for its lists of triangles, is stopped and counted. The unit is then
        reset with `PM_GRAFX`, after closing its bridges to the bus. Turning it
        off and on through the firmware did not bring it back.
+     - The firmware gets V3D's interrupt as well, and stopped answering its
+       mailbox at the first job, for good; it then can't slow down a hot
+       chip either. The driver turns that interrupt off in the VideoCore's
+       own controller (`VPU_INT_MASK1`). `clocks=5` shows whether the
+       firmware still answers: 0 MHz means no.
      - `user/systest.c` tests all of it on a real Pi (`make systest-image`).
        200 jobs with one triangle on 320x480 take 72 ms, checks included.
      - For whoever writes shader records: without the clipping bit, V3D takes

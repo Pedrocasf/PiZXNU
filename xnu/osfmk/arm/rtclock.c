@@ -85,7 +85,8 @@ rtclock_config(void)
 	rtclock_timebase_const.numer = 1000;	/* 1 tick = 1 us = 1000 ns */
 	rtclock_timebase_const.denom = 1;
 
-	/* Values for sysctl hw.*; the Pi Zero's default ARM clock is 700 MHz. */
+	/* Values for sysctl hw.*; the ARM starts at 700 MHz.
+	   BCM2835PlatformExpert asks for more, and corrects the CPU's here. */
 	gPEClockFrequencyInfo.timebase_frequency_hz = BCM2835_SYSTIMER_HZ;
 	gPEClockFrequencyInfo.timebase_frequency_num = 1;
 	gPEClockFrequencyInfo.timebase_frequency_den = 1;

@@ -39,6 +39,11 @@
 #include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOLib.h>
 
+extern "C" {
+#include <pexpert/pexpert.h>
+extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
+}
+
 #define super IODTPlatformExpert
 
 class BCM2835PlatformExpert : public IODTPlatformExpert {
@@ -116,11 +121,79 @@ publishPowerProfile(void)
 		profile->release();
 }
 
+#define TAG_CLOCK_RATE		0x00030002u
+#define TAG_TEMPERATURE		0x00030006u
+#define TAG_THROTTLED		0x00030046u
+#define TAG_SET_TURBO		0x00038009u
+#define TAG_ANSWERED		0x80000000u
+#define CLOCK_ARM		3u
+#define CLOCK_CORE		4u
+
+/* Asks the firmware for one value; 0 if it doesn't know. */
+static uint32_t
+askFirmware(uint32_t tag, uint32_t which, int answer)
+{
+	uint32_t m[] = { 0, 0, tag, 8, 4, which, 0, 0 };
+
+	if (pe_arm_mbox_call(m, sizeof(m)) != 0 || !(m[4] & TAG_ANSWERED))
+		return 0;
+	return m[5 + answer];
+}
+
+/*
+ * With the boot argument clocks=SECONDS, for long tests: the clocks, the
+ * temperature and the firmware's note of low voltage and throttling (0 is
+ * good), so often.
+ */
+static void
+watchClocks(void *seconds)
+{
+	for (;;) {
+		IOSleep((uint32_t)(uintptr_t)seconds * 1000);
+		IOLog("clocks: ARM %u MHz, core %u MHz, %u mC, throttled %x\n",
+		    (unsigned int)(askFirmware(TAG_CLOCK_RATE, CLOCK_ARM, 1) / 1000000),
+		    (unsigned int)(askFirmware(TAG_CLOCK_RATE, CLOCK_CORE, 1) / 1000000),
+		    (unsigned int)askFirmware(TAG_TEMPERATURE, 0, 1),
+		    (unsigned int)askFirmware(TAG_THROTTLED, 0, 0));
+	}
+}
+
+/*
+ * The firmware starts the ARM at 700 MHz and leaves the rest to the system.
+ * "Turbo" is the board's own full speed, 1000 MHz on a Pi Zero, and not
+ * overclocking; the firmware still slows down by itself if it gets too hot.
+ * The boot argument turbo=0 leaves things as they are.
+ */
+static void
+setFullSpeed(void)
+{
+	uint32_t m[] = { 0, 0, TAG_SET_TURBO, 8, 8, 0, 1, 0 };
+	uint32_t wanted = 1, seconds = 0, rate;
+
+	(void)PE_parse_boot_argn("turbo", &wanted, sizeof(wanted));
+	if (wanted && (pe_arm_mbox_call(m, sizeof(m)) != 0 ||
+	    !(m[4] & TAG_ANSWERED)))
+		IOLog("BCM2835PlatformExpert: the firmware has no turbo\n");
+	rate = askFirmware(TAG_CLOCK_RATE, CLOCK_ARM, 1);
+	if (rate != 0) {
+		/* What sysctl's hw.cpufrequency says. */
+		gPEClockFrequencyInfo.cpu_clock_rate_hz = rate;
+		gPEClockFrequencyInfo.cpu_frequency_hz = rate;
+	}
+	IOLog("BCM2835PlatformExpert: ARM at %u MHz, core at %u MHz\n",
+	    (unsigned int)(rate / 1000000),
+	    (unsigned int)(askFirmware(TAG_CLOCK_RATE, CLOCK_CORE, 1) / 1000000));
+	if (PE_parse_boot_argn("clocks", &seconds, sizeof(seconds)) && seconds)
+		(void)IOCreateThread(watchClocks, (void *)(uintptr_t)seconds);
+}
+
 bool
 BCM2835PlatformExpert::start(IOService *provider)
 {
 	if (!super::start(provider))
 		return false;
+
+	setFullSpeed();
 
 	/*
 	 * bsd_init's IOKitInitializeTime() waits for an "IORTC" resource (up

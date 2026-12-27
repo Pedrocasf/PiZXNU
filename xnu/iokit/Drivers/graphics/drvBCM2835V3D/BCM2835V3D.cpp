@@ -96,6 +96,13 @@ extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 #define TAG_ANSWERED	0x80000000u
 #define CLOCK_V3D	5u
 
+/*
+ * The VideoCore's own interrupt controller: four bits for each interrupt,
+ * eight interrupts to a register, 0 being off. V3D's is number 10.
+ */
+#define VPU_INT_MASK1	(*(volatile uint32_t *)0xF0002014u)
+#define VPU_INT_V3D	(0xFu << 8)
+
 #define BUS_RAM		0x40000000u
 #define TILE		64u
 #define TIMEOUT_US	500000u		/* for the test */
@@ -289,6 +296,14 @@ BCM2835V3D::powerOn(void)
 	if (pe_arm_mbox_call(on, sizeof(on)) != 0 ||
 	    !(on[4] & TAG_ANSWERED) || on[5] != 0)
 		return false;
+	barrier();
+	/*
+	 * The firmware listens to V3D's interrupt too, and stops answering for
+	 * good at the first one that isn't its own. With it goes the slowing
+	 * down when the chip gets too hot. (Linux has the firmware do this,
+	 * by mask_gpu_interrupt0=0x400 in config.txt.)
+	 */
+	VPU_INT_MASK1 &= ~VPU_INT_V3D;
 	barrier();
 	if (V3D_IDENT0 != IDENT_V3D)
 		return false;
