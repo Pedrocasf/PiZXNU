@@ -40,6 +40,7 @@ extern kern_return_t	kernel_thread_start_priority(
 		    thread_continue_t continuation, void *parameter,
 		    integer_t priority, thread_t *thread);
 extern void	arm_irq_enable1(uint32_t bits);
+extern void	arm_irq_disable1(uint32_t bits);
 extern vm_offset_t	arm_contiguous_memory(vm_size_t size,
 		    uint32_t *physical);
 extern void	pe_arm_set_v3d_handler(void (*handler)(void *), void *arg);
@@ -76,6 +77,10 @@ extern int	pe_arm_mbox_call(uint32_t *msg, uint32_t len);
  */
 #define PM_GRAFX	(*(volatile uint32_t *)0xF010010Cu)
 #define PM_V3D_RUNS	(1u << 6)
+/* The clock manager's part for the unit. */
+#define CM_V3DCTL	(*(volatile uint32_t *)0xF0101038u)
+#define CM_ENABLE	(1u << 4)
+#define CM_BUSY		(1u << 7)
 #define ASB_V3D(n)	(*(volatile uint32_t *)(0xF000A008u + 4 * (n)))
 #define ASB_STOP	(1u << 0)
 #define ASB_STOPPED	(1u << 1)
@@ -1042,11 +1047,31 @@ BCM2835V3D::pass(uint32_t list, uint32_t start, uint32_t end)
 }
 
 /* After a hang only turning it off helps. */
+static void
+clockRuns(bool runs)
+{
+	uint32_t began = pe_arm_now_us();
+	uint32_t control = CM_V3DCTL & 0xFFFFFF & ~CM_BUSY;
+
+	CM_V3DCTL = PM_PASSWORD | (runs ? control | CM_ENABLE :
+	    control & ~CM_ENABLE);
+	barrier();
+	while (!(CM_V3DCTL & CM_BUSY) == runs &&
+	    pe_arm_now_us() - began < 1000)
+		;
+	barrier();
+}
+
 void
 BCM2835V3D::restart(void)
 {
 	uint32_t i;
 
+	/*
+	 * Off the bus the unit can still raise its interrupt, and interrupt()
+	 * could not see why or stop it: it would be called for ever.
+	 */
+	arm_irq_disable1(BCM2835_IRQ_V3D);
 	V3D_INTDIS = INT_ALL;
 	barrier();
 	/* Off the bus, both ways, so that the reset can't cut an access short. */
@@ -1059,11 +1084,20 @@ BCM2835V3D::restart(void)
 			;
 	}
 	barrier();
+	/*
+	 * The reset must begin and end while the clock stands still. With the
+	 * clock running, about one restart in twelve left the unit in a state
+	 * where the next job never finished, or its interrupt never went away.
+	 */
+	clockRuns(false);
 	PM_GRAFX = PM_PASSWORD | (PM_GRAFX & 0xFFFFFF & ~PM_V3D_RUNS);
 	barrier();
+	clockRuns(true);
 	IODelay(20);
+	clockRuns(false);
 	PM_GRAFX = PM_PASSWORD | (PM_GRAFX & 0xFFFFFF) | PM_V3D_RUNS;
 	barrier();
+	clockRuns(true);
 	IODelay(20);
 	for (i = 2; i-- > 0; ) {
 		uint32_t began = pe_arm_now_us();
@@ -1077,6 +1111,7 @@ BCM2835V3D::restart(void)
 	if (V3D_IDENT0 != IDENT_V3D)
 		IOLog("BCM2835V3D: the 3D unit does not come back\n");
 	reset();
+	arm_irq_enable1(BCM2835_IRQ_V3D);
 }
 
 void

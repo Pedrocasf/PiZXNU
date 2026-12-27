@@ -793,6 +793,14 @@ when phase 5 starts.
        like a cache miss for almost each.
      - The game's own thread for it takes about half. It is Thumb code, which
        has no VFP instructions on ARMv6, so each sum of floats is a call.
+   - Stopping a 3D job that never ends means a reset of the unit
+     (`BCM2835V3D::restart`). Two things about it hung a Pi now and then:
+     - The unit's clock must stand still while the reset begins and ends.
+       With it running, 11 of 131 restarts left the unit unable to finish the
+       next job; with it stopped, none of 128.
+     - Cut off from the bus, the unit can still raise its interrupt, but all
+       its registers read as 0xdeadbeef, so the handler can't stop it. The
+       interrupt is off at the ARM's controller meanwhile.
    - `BCM2835SDHCI` waits for the card with the processor busy: about 25% of
      it for some 40 s, while a new world is written out after the saving.
    - The battery is `PiPowerSource`, an `IOPMPowerSource` that is always full
