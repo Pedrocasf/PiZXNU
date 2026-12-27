@@ -309,7 +309,7 @@ $(BUILD)/kernel.iosgl.img: $(BUILD)/piboot_gles.elf
 # tools/piload sends as one.
 $(BUILD)/piboot/main_app.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
 	@mkdir -p $(dir $@)
-	$(BCC) $(BCFLAGS) -DPIBOOT_APPENDED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/Applications/YouTube.app"' -c $< -o $@
+	$(BCC) $(BCFLAGS) -DPIBOOT_APPENDED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/System/Library/Frameworks/OpenGLES.framework,/Applications/YouTube.app"' -c $< -o $@
 
 $(BUILD)/piboot_app.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_app.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
 	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
@@ -327,8 +327,9 @@ install-image: $(BUILD)/gltest
 	$(MAKE) app-image APP=$(BUILD)/engine/Installer.app
 
 app-image: full
-	$(MAKE) $(BUILD)/piboot_app.elf
-	python3 tools/make-hfs-ramdisk.py --folder "$(APP)" --output $(BUILD)/ramdisk.app.img
+	$(MAKE) $(BUILD)/piboot_app.elf $(BUILD)/ramdisk.gles.img
+	python3 tools/make-hfs-ramdisk.py --folder "$(APP)" --output $(BUILD)/ramdisk.app.img.app
+	cat $(BUILD)/ramdisk.gles.img $(BUILD)/ramdisk.app.img.app > $(BUILD)/ramdisk.app.img
 	llvm-objcopy -O binary $(BUILD)/piboot_app.elf $(BUILD)/piboot_app.bin
 	python3 tools/append-ramdisk.py $(BUILD)/piboot_app.elf $(BUILD)/piboot_app.bin $(BUILD)/ramdisk.app.img $(BUILD)/kernel.app.img
 

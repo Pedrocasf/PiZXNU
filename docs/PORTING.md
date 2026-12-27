@@ -965,8 +965,8 @@ when phase 5 starts.
      and at 24 with the screen shown on the PC.
    - `make app-image APP=<some.app>` starts iOS from the card with that app, an
      unpacked and unencrypted one for ARMv6, in place of YouTube. It can have
-     50 MB: the ramdisk follows PiBoot's image instead of being in it, which
-     must end below 16 MB. A game from the App Store of 48 MB, which draws
+     50 MB: the ramdisk, which has the engine too, follows PiBoot's image
+     instead of being in it, which must end below 16 MB. A game from the App Store of 48 MB, which draws
      without OpenGL ES, started this way and began a new game on a Pi Zero.
    - `make install-image APP=<some.app>` puts an installer (user/gles/installer)
      there instead. Opened in iOS, it copies the app to
@@ -974,6 +974,10 @@ when phase 5 starts.
      apps, which iOS makes again at the next start. The same game then started
      from the card alone. The installer has one fixed folder for the app, so it
      refuses a second app for now. It doesn't check for free space first.
+   - The first app of others that draws with the engine is Minecraft PE 0.6.1,
+     with OpenGL ES 1.1: on a Pi Zero its menus, a new world, walking, the fog
+     under water and a saved world work. Making the world took about three
+     minutes; why, and how many pictures a second it draws, isn't measured.
    - Missing in the engine: PVRTC textures (V3D has only ETC1, so they would
      have to be unpacked), Apple's multisampling and fences, and textures
      over an IOSurface. No app but our own has been tried.
