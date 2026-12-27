@@ -42,6 +42,7 @@ extern void	arm_systimer_ack(uint32_t bits);
 
 extern void	arm_irq_enable1(uint32_t bits);
 extern void	arm_irq_enable2(uint32_t bits);
+extern void	arm_irq_disable2(uint32_t bits);
 extern uint32_t	arm_irq_pending2(void);
 extern void	arm_irq_disable1(uint32_t bits);
 extern uint32_t	arm_irq_pending1(void);

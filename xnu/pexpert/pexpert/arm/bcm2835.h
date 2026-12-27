@@ -113,5 +113,6 @@
 #define BCM2835_IRQ_USB			(1u << 9)	/* GPU IRQ 9 */
 #define BCM2835_IRQ_V3D			(1u << 10)	/* the 3D unit */
 #define BCM2835_IRQ2_UART0		(1u << 25)	/* GPU IRQ 57, in PENDING2 */
+#define BCM2835_IRQ2_EMMC		(1u << 30)	/* GPU IRQ 62: the SD card */
 
 #endif /* _PEXPERT_ARM_BCM2835_H_ */

@@ -656,9 +656,9 @@ when phase 5 starts.
      launchd failure, and a temporary read/write-readback self-test passed
      for SDSC and SDHC.
    - Limitations: primary MBR partitions only (`disk0s1`–`disk0s4`); GPT and
-     extended/logical partitions are not supported. The bus is 1-bit, I/O is
-     PIO rather than DMA, there is no card-detect interrupt or removal
-     handling. A microSD card has no write-protect switch, so the driver
+     extended/logical partitions are not supported. (One data line and PIO only
+     then; see the later note on DMA.) There is no card-detect interrupt or
+     removal handling. A microSD card has no write-protect switch, so the driver
      always treats it as writable. The
      BCM2835's separate SDHOST controller is still unused. On a real Pi,
      `make sdcard-full` still boots the HFS+ ramdisk until userland exists;
@@ -814,8 +814,21 @@ when phase 5 starts.
      - Cut off from the bus, the unit can still raise its interrupt, but all
        its registers read as 0xdeadbeef, so the handler can't stop it. The
        interrupt is off at the ARM's controller meanwhile.
-   - `BCM2835SDHCI` waits for the card with the processor busy: about 25% of
-     it for some 40 s, while a new world is written out after the saving.
+   - `BCM2835SDHCI` used to wait for the card with the processor busy, over
+     one data line. Now DMA channel 4 moves the data over four lines, and the
+     driver sleeps until the controller's interrupt (GPU interrupt 62) says
+     that all is done, a card's own work after a write included.
+     - On an 8 GB card 64 reads of 64 KB went from 1.37 s, all of it with the
+       processor busy, to 0.37 s and 0.01 s of processor. 256 reads of 4 KB
+       went from 0.40 to 0.15 s. More would need the card's high-speed mode.
+     - Saving a new world in Minecraft PE takes about 6 s instead of 10 to
+       14, and the driver no longer shows up in a profile.
+     - A transfer that fails by DMA is repeated by PIO, and after five of
+       them the driver keeps to PIO. Boot arguments: `sddma=0` for PIO only,
+       `sdbus=1` for one line.
+     - `sdtest=1` compares DMA and PIO over parts of the card and measures
+       both. `sdtest=2` also writes, behind the last partition, and puts back
+       what was there; `make test-sd-mbr` does that in QEMU.
    - The battery is `PiPowerSource`, an `IOPMPowerSource` that is always full
      and on mains power. The class's own `init()` takes no personality, and
      matching calls the other one; without it no property is published.
@@ -870,7 +883,7 @@ when phase 5 starts.
      answer whose certificate arrives damaged: its bytes above 127 have been
      replaced, as if it were text. Most likely that is why it gives up.
    - Known gaps: some `sysctl` and `proc_info` requests return `ENOTSUP`.
-6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
+6. **Drivers.** SDHCI storage is now implemented as a DMA driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
    touch panel remain.
    - **Display** (`iokit/Drivers/graphics/drvBCM2835Display`). iOS draws with
