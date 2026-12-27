@@ -324,6 +324,9 @@ install-image: $(BUILD)/gltest
 	cp $(BUILD)/installer $(BUILD)/engine/Installer.app/YouTube
 	cp -R "$(APP)" $(BUILD)/engine/Installer.app/payload
 	find $(BUILD)/engine/Installer.app/payload -type f | wc -l > $(BUILD)/engine/Installer.app/count
+	du -sk --apparent-size $(BUILD)/engine/Installer.app/payload | cut -f1 > $(BUILD)/engine/Installer.app/size
+	basename "$(APP)" > $(BUILD)/engine/Installer.app/name
+	python3 -c 'import plistlib, sys, uuid; print(str(uuid.uuid5(uuid.NAMESPACE_URL, plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])).upper())' "$(APP)/Info.plist" > $(BUILD)/engine/Installer.app/home
 	$(MAKE) app-image APP=$(BUILD)/engine/Installer.app
 
 app-image: full

@@ -972,8 +972,9 @@ when phase 5 starts.
      there instead. Opened in iOS, it copies the app to
      /var/mobile/Applications, compares every file, and puts away iOS's list of
      apps, which iOS makes again at the next start. The same game then started
-     from the card alone. The installer has one fixed folder for the app, so it
-     refuses a second app for now. It doesn't check for free space first.
+     from the card alone. The installer makes a folder for each app from its
+     bundle identifier, refuses an app that is there already, and leaves 16 MB
+     free. Minecraft PE was installed beside the first game this way.
    - The first app of others that draws with the engine is Minecraft PE 0.6.1,
      with OpenGL ES 1.1: on a Pi Zero its menus, a new world, walking, the fog
      under water and a saved world work. Making the world took about three

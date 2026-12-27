@@ -5,7 +5,10 @@
  * user that all apps run as, then puts away iOS's list of apps, which iOS
  * makes again when it starts next. Run it from a ramdisk: make install-image.
  *
- * It overwrites nothing. The copy gets its name only when it is complete.
+ * It overwrites no app and none of an app's files, and refuses an app that is
+ * there already. The copy gets its name only when it is complete. The files
+ * "home", "name", "count" and "size" beside the payload have the app's UUID,
+ * its folder's name, how many files it has and how many KB they take.
  */
 #include <pzlibc.h>
 #include <stdbool.h>
@@ -24,13 +27,21 @@ extern void		*opendir(const char *path);
 extern struct entry	*readdir(void *directory);
 extern int		closedir(void *directory);
 extern int		fsync(int file);
+/* What statfs() of iOS fills in, up to what is needed here. */
+struct space {
+	uint32_t	block_size;
+	int32_t		io_size;
+	uint64_t	blocks, unused, available;
+	char		rest[4096];
+};
+extern int		statfs(const char *path, struct space *space);
 #define ENTRY_FOLDER	4
 #define ENTRY_FILE	8
 
 #define APPS	"/var/mobile/Applications"
 #define LIST	"/var/mobile/Library/Caches/com.apple.mobile.installation.plist"
-/* Always the same, so that a second run finds the first. */
-#define HOME	APPS "/50695A58-4E55-4000-8000-000000000001"
+/* Left free for iOS and what the apps save. */
+#define SPARE	(16 * 1024)	/* KB */
 
 struct rect {
 	float	x, y, width, height;
@@ -138,6 +149,47 @@ copy_folder(const char *from, const char *to)
 	return ok;
 }
 
+/* The first line of a file beside the payload. */
+static bool
+note(const char *name, char *text, size_t size)
+{
+	char path[1100];
+	int file, n;
+
+	snprintf(path, sizeof(path), "%s/%s", bundle, name);
+	file = open(path, O_RDONLY);
+	if (file < 0)
+		return failed("read", path);
+	n = (int)read(file, text, size - 1);
+	close(file);
+	text[n > 0 ? n : 0] = 0;
+	text[strcspn(text, "\n")] = 0;
+	return text[0] != 0 || failed("understand", path);
+}
+
+/* Whether one of the installed apps has this folder name. */
+static bool
+installed(const char *app)
+{
+	void *directory = opendir(APPS);
+	struct entry *e;
+	struct stat info;
+	bool found = false;
+
+	while (directory != NULL && !found && (e = readdir(directory)) != NULL) {
+		char path[1400];
+
+		if (e->name[0] == '.')
+			continue;
+		snprintf(path, sizeof(path), APPS "/%s/%s", e->name, app);
+		found = strstr(e->name, ".partial") == NULL &&
+		    stat(path, &info) == 0;
+	}
+	if (directory != NULL)
+		closedir(directory);
+	return found;
+}
+
 static void *
 install(void *unused)
 {
@@ -145,14 +197,26 @@ install(void *unused)
 		"Documents", "Library", "Library/Caches",
 		"Library/Preferences", "tmp"
 	};
-	char from[1100], partial[] = HOME ".partial", path[1200];
+	static struct space space;
+	char from[1100], home[200], partial[220], path[1200];
+	char uuid[64], app[128], count[16], size[16];
 	struct stat info;
-	int list, expected = 0;
+	int expected, needed, available;
 	unsigned i;
 
 	(void)unused;
 	snprintf(from, sizeof(from), "%s/payload", bundle);
-	if (stat(HOME, &info) == 0) {
+	if (!note("home", uuid, sizeof(uuid)) || !note("name", app, sizeof(app)) ||
+	    !note("count", count, sizeof(count)) ||
+	    !note("size", size, sizeof(size))) {
+		finished = true;
+		return NULL;
+	}
+	expected = atoi(count);
+	needed = atoi(size);
+	snprintf(home, sizeof(home), APPS "/%s", uuid);
+	snprintf(partial, sizeof(partial), "%s.partial", home);
+	if (installed(app) || stat(home, &info) == 0) {
 		say("install: it is there already\n");
 		snprintf(status, sizeof(status), "It is installed already.");
 		finished = true;
@@ -164,14 +228,18 @@ install(void *unused)
 		finished = true;
 		return NULL;
 	}
-	snprintf(path, sizeof(path), "%s/count", bundle);
-	list = open(path, O_RDONLY);
-	if (list >= 0) {
-		char text[16] = "";
-
-		(void)read(list, text, sizeof(text) - 1);
-		close(list);
-		expected = atoi(text);
+	if (statfs(APPS, &space) != 0) {
+		failed("measure", APPS);
+		finished = true;
+		return NULL;
+	}
+	available = (int)(space.available * space.block_size / 1024);
+	say("install: %s needs %d KB, %d KB are free\n", app, needed, available);
+	if (available < needed + SPARE) {
+		say("install: FAILED, not enough space\n");
+		snprintf(status, sizeof(status), "Not enough space.");
+		finished = true;
+		return NULL;
 	}
 	say("install: copying %d files\n", expected);
 	if (copy_folder(from, partial)) {
@@ -183,8 +251,8 @@ install(void *unused)
 		}
 		if (ok && (files != expected || files == 0))
 			ok = failed("find every", from);
-		if (ok && rename(partial, HOME) != 0)
-			ok = failed("name", HOME);
+		if (ok && rename(partial, home) != 0)
+			ok = failed("name", home);
 		/* Only now: iOS then has to look what is there. */
 		if (ok && stat(LIST, &info) == 0 &&
 		    rename(LIST, LIST ".before") != 0)

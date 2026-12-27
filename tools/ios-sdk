@@ -19,7 +19,7 @@ GLES = os.path.join(ROOT, "user", "gles")
 SYSTEM = """dyld_stub_binder _memset_pattern4 _memset_pattern8
 _memset_pattern16 ___cxa_atexit ___memcpy_chk ___memset_chk
 ___sprintf_chk ___bzero _mach_task_self_ _task_info _mach_host_self
-_dladdr _opendir _readdir _closedir _sync _fsync _mach_port_deallocate _mach_error_string""".split()
+_dladdr _opendir _readdir _closedir _sync _fsync _statfs _mach_port_deallocate _mach_error_string""".split()
 SYNC = ["___sync_%s_4" % n for n in
         """add_and_fetch and_and_fetch bool_compare_and_swap fetch_and_add
         fetch_and_and fetch_and_or fetch_and_sub fetch_and_xor lock_release
