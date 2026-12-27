@@ -637,17 +637,25 @@ BCM2835V3D::takePages(uint32_t size, vc4_bo *object)
 {
 	uint32_t pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
 	uint32_t i, looked, run = 0;
+	uint32_t base = fPoolBus / PAGE_SIZE;
+	/* From 64 KB on, where the pmap can use large pages. */
+	uint32_t align = pages >= 16 ? 15 : 0;
 
 	if (size == 0 || size > fPoolPages * PAGE_SIZE)
 		return false;
 	IOLockLock(fLock);
 	/* On from the last piece, once around, without crossing the end. */
-	for (i = fPoolNext, looked = 0; looked < fPoolPages + pages; looked++) {
+	for (i = fPoolNext, looked = 0; looked < fPoolPages + pages + align;
+	    looked++) {
 		if (i == fPoolPages) {
 			i = 0;
 			run = 0;
 		}
-		run = fUsed[i / 8] >> (i % 8) & 1 ? 0 : run + 1;
+		if ((fUsed[i / 8] >> (i % 8) & 1) ||
+		    (run == 0 && ((base + i) & align) != 0))
+			run = 0;
+		else
+			run++;
 		i++;
 		if (run == pages)
 			break;

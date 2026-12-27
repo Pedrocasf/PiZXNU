@@ -79,6 +79,7 @@ private:
 				    OSDictionary *properties);
 	bool			read_geometry(void);
 	bool			for_drawing(void);
+	void			spread_rows(void);
 	bool			read_planes(OSArray *list);
 	bool			allocate(task_t task, mach_vm_address_t address);
 };

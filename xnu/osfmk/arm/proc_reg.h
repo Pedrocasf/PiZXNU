@@ -50,7 +50,8 @@
 #define ARM_TTE_TABLE_MASK	0xFFFFFC00u
 #define ARM_TTE_SECTION_MASK	0xFFF00000u
 
-#define ARM_PTE_TYPE_MASK	0x2		/* small page: bit 1 set */
+#define ARM_PTE_TYPE_MASK	0x3		/* 0: fault, 1: large page, else small */
+#define ARM_PTE_LARGE		0x1		/* 64 KB: 16 equal entries */
 #define ARM_PTE_XN		0x1
 #define ARM_PTE_SMALL		0x2
 #define ARM_PTE_B		0x4

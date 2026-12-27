@@ -238,6 +238,34 @@ arm_crt_selftest(unsigned int *failed)
 				}
 		CHECK(bad == 0);
 	}
+	{
+		/* Larger ones, which go by cache lines. */
+		static unsigned char mem[448];
+		int bad = 0;
+		unsigned int from, to, n, i;
+
+#define MARK(i)	((unsigned char)((i) * 7 + ((i) >> 8)))
+		for (from = 0; from < 72; from += (from < 8) ? 1 : 4)
+			for (to = 0; to < 72; to += (to < 8) ? 1 : 4)
+				for (n = 92; n <= 330; n += (n < 136) ? 1 : 31) {
+					for (i = 0; i < sizeof(mem); i++)
+						mem[i] = MARK(i);
+					memmove(mem + to, mem + from, n);
+					for (i = 0; i < sizeof(mem); i++)
+						bad += mem[i] != ((i >= to && i < to + n) ?
+						    MARK(i - to + from) : MARK(i));
+				}
+		for (to = 0; to < 40; to++)
+			for (n = 92; n <= 330; n++) {
+				for (i = 0; i < sizeof(mem); i++)
+					mem[i] = 1;
+				memset(mem + to, 0xa5, n);
+				for (i = 0; i < sizeof(mem); i++)
+					bad += (mem[i] == 0xa5) != (i >= to && i < to + n);
+			}
+#undef MARK
+		CHECK(bad == 0);
+	}
 	bcopy(msg, buf2, len);
 	CHECK(memcmp(buf2, msg, len) == 0);
 	CHECK(_OSSwapInt16(0x1234) == 0x3412);

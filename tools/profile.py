@@ -50,6 +50,13 @@ samples = [(int(m[1]), m[2].decode(), *(int(x or b"0", 16) for x in m.groups()[2
            for m in re.finditer(rb"PF (\d+) ([iuk]) (\w+) (\w+) (\w+) (\w+)(?: (\w+))?\r?\n",
                                 open(args.log, "rb").read())]
 print(len(samples), "samples,", len(samples) / 100, "s")
+shown = [(n, int(m[2])) for n, m in enumerate(re.finditer(
+    rb"PF \d+ [^\n]*\n|(PP) (\d+)\r?\n", open(args.log, "rb").read())) if m[1]]
+shown = [(n - i, k) for i, (n, k) in enumerate(shown)
+         if args.start <= (n - i) / 100 <= args.to]
+if len(shown) > 1 and shown[-1][0] > shown[0][0]:
+    print("%.1f pictures a second" % ((shown[-1][1] - shown[0][1]) * 100 /
+                                      (shown[-1][0] - shown[0][0])))
 samples = samples[int(args.start * 100):int(min(args.to * 100, len(samples)))]
 
 if args.timeline:

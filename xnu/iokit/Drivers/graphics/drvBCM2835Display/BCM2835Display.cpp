@@ -34,6 +34,7 @@ extern "C" kern_return_t kernel_thread_start_priority(
     thread_continue_t continuation, void *parameter, integer_t priority,
     thread_t *new_thread);
 extern "C" int pe_arm_mbox_call(uint32_t *msg, uint32_t len);
+extern "C" uint32_t arm_profile_pictures;
 
 /* The screen iOS sees; that of the device its files are for. */
 #define SCREEN_WIDTH		320u
@@ -152,6 +153,7 @@ private:
 	bool			setLayer(uint32_t layer, uint32_t surface,
 				    const FramebufferRect *source,
 				    const FramebufferRect *dest);
+	const uint32_t		*plainRow(uint32_t y);
 	void			draw(void);
 	void			drawLayerRow(const DisplayLayer *l, uint32_t y,
 				    bool blend);
@@ -688,10 +690,38 @@ AppleM2CLCD::drawLayerRow(const DisplayLayer *l, uint32_t y, bool blend)
 	}
 }
 
+/* The row as it lies in a surface, if nothing has to be done to it. */
+const uint32_t *
+AppleM2CLCD::plainRow(uint32_t y)
+{
+	const DisplayLayer *l = &fLayers[0];
+	const IOCoreSurface *s = l->surface;
+
+	for (uint32_t i = 1; i < SCREEN_LAYERS; i++) {
+		if (fLayers[i].surface != NULL)
+			return NULL;
+	}
+	if (!fOn || s == NULL || s->format != SURFACE_FORMAT_BGRA ||
+	    l->dest.x != 0 || l->dest.y != 0 ||
+	    l->dest.width != (int32_t)SCREEN_WIDTH ||
+	    l->dest.height != (int32_t)SCREEN_HEIGHT ||
+	    l->source.width != l->dest.width ||
+	    l->source.height != l->dest.height)
+		return NULL;
+	return (const uint32_t *)(l->surface->pixels() + s->offset +
+	    (l->source.y + y) * s->bytes_per_row) + l->source.x;
+}
+
 void
 AppleM2CLCD::draw(void)
 {
 	for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
+		const uint32_t *row = fCopying ? NULL : plainRow(y);
+
+		if (row != NULL) {
+			bcopy(row, fPixels + y * fPitch, SCREEN_WIDTH * 4);
+			continue;
+		}
 		bzero(fRow, SCREEN_WIDTH * 4);
 		for (uint32_t i = 0; fOn && i < SCREEN_LAYERS; i++) {
 			if (fLayers[i].surface != NULL)
@@ -724,6 +754,7 @@ AppleM2CLCD::endSwap(const FramebufferSwap *swap)
 		}
 	}
 	draw();
+	arm_profile_pictures++;
 	IOLockUnlock(fLock);
 	return ok ? kIOReturnSuccess : kIOReturnBadArgument;
 }

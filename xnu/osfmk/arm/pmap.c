@@ -265,8 +265,9 @@ pmap_tte(pmap_t pmap, vm_offset_t va)
 	return &pmap->tte[i];
 }
 
+/* The entry as the hardware sees it. All but readers want pmap_pte(). */
 static inline pt_entry_t *
-pmap_pte(pmap_t pmap, vm_offset_t va)
+pmap_pte_raw(pmap_t pmap, vm_offset_t va)
 {
 	tt_entry_t *tte = pmap_tte(pmap, va);
 	pt_entry_t *l2;
@@ -429,6 +430,153 @@ pmap_tlb_flush_pmap(pmap_t pmap)
 		arm_tlb_flush_all();
 	else if (pmap_has_tlb(pmap))
 		arm_tlb_flush_asid(pmap->asid);
+}
+
+/* ---- large pages ---- */
+
+/*
+ * The ARM1176 remembers 64 translations. Reading a picture down its columns
+ * needs a new 4 KB page every other row, so it looked up nearly all of them
+ * in memory. So 16 small pages of a user pmap that follow each other in
+ * memory, start on a 64 KB boundary and are alike become one large page.
+ *
+ * That is only a different way to write the 16 entries. The rest of this file
+ * knows small ones only: pmap_pte() splits a large page before anyone changes
+ * a part of it. pmap_large says which memory: 0 none, 1 what
+ * arm_contiguous_memory() gave out, 2 all (boot argument largepages=2, to
+ * test this).
+ */
+#define LARGE_PAGES	16
+#define LARGE_SIZE	(LARGE_PAGES * PAGE_SIZE)
+/* Bits in the same place for both sizes: nG, S, APX, AP, C, B. */
+#define PTE_SAME_BITS	0x00000E3Cu
+
+int			pmap_large = 1;
+uint32_t		pmap_large_made, pmap_large_split;	/* for thread_test.c */
+static struct {
+	pmap_paddr_t	start, end;
+} large_ranges[4];
+static unsigned int	large_range_count;
+
+void			pmap_allow_large(pmap_paddr_t start, vm_size_t size);
+
+void
+pmap_allow_large(pmap_paddr_t start, vm_size_t size)
+{
+	if (large_range_count == sizeof(large_ranges) / sizeof(large_ranges[0]))
+		return;			/* small pages do, too */
+	large_ranges[large_range_count].start = start;
+	large_ranges[large_range_count].end = start + size;
+	large_range_count++;
+}
+
+static inline boolean_t
+large_allowed(pmap_paddr_t pa)
+{
+	unsigned int i;
+
+	for (i = 0; i < large_range_count; i++) {
+		if (pa >= large_ranges[i].start &&
+		    pa + LARGE_SIZE <= large_ranges[i].end)
+			return TRUE;
+	}
+	return pmap_large > 1;
+}
+
+static inline boolean_t
+pte_large(pt_entry_t pte)
+{
+	return (pte & ARM_PTE_TYPE_MASK) == ARM_PTE_LARGE;
+}
+
+static inline pmap_paddr_t
+pte_pa(pt_entry_t pte, vm_offset_t va)
+{
+	if (pte_large(pte))
+		return (pte & ~(LARGE_SIZE - 1)) |
+		    (va & (LARGE_SIZE - 1) & ~PAGE_MASK);
+	return pte & ARM_PTE_PAGE_MASK;
+}
+
+/*
+ * Write all 16 entries around pte. The old size must be out of the TLB before
+ * the new one is there. Locked; nobody uses these addresses meanwhile, since
+ * there is one processor and interrupts touch no user memory.
+ */
+static void
+pmap_write_group(pmap_t pmap, vm_offset_t va, pt_entry_t *first,
+    pt_entry_t entry, pt_entry_t step)
+{
+	unsigned int i;
+
+	va &= ~(LARGE_SIZE - 1);
+	for (i = 0; i < LARGE_PAGES; i++)
+		first[i] = 0;
+	arm_sync_tt(&first[0]);
+	arm_sync_tt(&first[LARGE_PAGES / 2]);
+	if (pmap->is_nested)
+		pmap_tlb_flush_pmap(pmap);
+	else
+		for (i = 0; i < LARGE_PAGES; i++)
+			pmap_tlb_flush_page(pmap, va + i * PAGE_SIZE);
+	for (i = 0; i < LARGE_PAGES; i++)
+		first[i] = entry + i * step;
+	arm_sync_tt(&first[0]);
+	arm_sync_tt(&first[LARGE_PAGES / 2]);
+}
+
+static inline pt_entry_t *
+pte_group(pt_entry_t *pte)
+{
+	return (pt_entry_t *)((uintptr_t)pte &
+	    ~(LARGE_PAGES * sizeof(pt_entry_t) - 1));
+}
+
+/* A small page changed: is its group ready to be a large one? Locked. */
+static void
+pmap_promote_locked(pmap_t pmap, vm_offset_t va, pt_entry_t *pte)
+{
+	pt_entry_t small = *pte, *first = pte_group(pte);
+	pmap_paddr_t pa = small & ~(LARGE_SIZE - 1);
+	unsigned int i;
+
+	if (pmap_large == 0 || pmap == kernel_pmap ||
+	    ((va ^ small) & (LARGE_SIZE - 1) & ~PAGE_MASK) != 0 ||
+	    !large_allowed(pa))
+		return;
+	small = pa | (small & PAGE_MASK);
+	for (i = 0; i < LARGE_PAGES; i++) {
+		if (first[i] != small + i * PAGE_SIZE)
+			return;
+	}
+	pmap_large_made++;
+	/* TEX and XN are elsewhere in a large page's entry. */
+	pmap_write_group(pmap, va, first, pa | (small & PTE_SAME_BITS) |
+	    (small & ARM_PTE_TEX(7)) << 6 | (small & ARM_PTE_XN) << 15 |
+	    ARM_PTE_LARGE, 0);
+}
+
+static void
+pmap_demote_locked(pmap_t pmap, vm_offset_t va, pt_entry_t *pte)
+{
+	pt_entry_t large = *pte;
+
+	pmap_large_split++;
+	pmap_write_group(pmap, va, pte_group(pte),
+	    (large & ~(LARGE_SIZE - 1)) | (large & PTE_SAME_BITS) |
+	    ((large >> 6) & ARM_PTE_TEX(7)) | ((large >> 15) & ARM_PTE_XN) |
+	    ARM_PTE_SMALL, PAGE_SIZE);
+}
+
+/* The entry of a small page, for changing it. Locked. */
+static inline pt_entry_t *
+pmap_pte(pmap_t pmap, vm_offset_t va)
+{
+	pt_entry_t *pte = pmap_pte_raw(pmap, va);
+
+	if (pte != NULL && pte_large(*pte))
+		pmap_demote_locked(pmap, va, pte);
+	return pte;
 }
 
 /* ---- bootstrap ---- */
@@ -594,6 +742,7 @@ pmap_init(void)
 	pmap_zone = zinit(sizeof(struct pmap), 400 * sizeof(struct pmap), 4096, "pmap");
 	pv_zone = zinit(sizeof(pv_entry_t), 10000 * sizeof(pv_entry_t), 4096, "pv_list");
 	zone_change(pv_zone, Z_NOENCRYPT, TRUE);
+	(void)PE_parse_boot_argn("largepages", &pmap_large, sizeof(pmap_large));
 	pmap_initialized = TRUE;
 }
 
@@ -633,10 +782,10 @@ pmap_find_phys(pmap_t pmap, addr64_t va64)
 	t = *tte;
 	if ((t & ARM_TTE_TYPE_MASK) == ARM_TTE_TYPE_SECTION)
 		return (ppnum_t)atop((t & ARM_TTE_SECTION_MASK) | (va & ~ARM_TTE_SECTION_MASK));
-	pte = pmap_pte(pmap, va);
+	pte = pmap_pte_raw(pmap, va);
 	if (pte == NULL || !pte_valid(*pte))
 		return 0;
-	return (ppnum_t)atop(*pte & ARM_PTE_PAGE_MASK);
+	return (ppnum_t)atop(pte_pa(*pte, va));
 }
 
 addr64_t
@@ -1029,6 +1178,7 @@ pmap_enter_options(pmap_t pmap, vm_map_offset_t v, ppnum_t pn, vm_prot_t prot,
 	arm_sync_tt(pte);
 	if (pte_valid(old))
 		pmap_tlb_flush_page(pmap, va);
+	pmap_promote_locked(pmap, va, pte);
 	if (pv_new != NULL)
 		pv_free_locked(pv_new);
 	PMAP_UNLOCK();
@@ -1058,9 +1208,11 @@ pmap_enter(pmap_t pmap, vm_map_offset_t v, ppnum_t pn, vm_prot_t prot,
 		if (pmap_tte(pmap, va) == NULL)					\
 			break;							\
 		if (pmap_group_nested(pmap, va) ||				\
-		    (pte = pmap_pte(pmap, va)) == NULL)				\
+		    (pte = pmap_pte_raw(pmap, va)) == NULL)			\
 			continue;						\
 		for (; va < __next; va += PAGE_SIZE, pte++) {			\
+			if (pte_large(*pte))					\
+				pmap_demote_locked(pmap, va, pte);		\
 			if (pte_valid(*pte)) { body; }				\
 		}							\
 	}									\
@@ -1322,6 +1474,7 @@ arm_fast_fault(pmap_t pmap, vm_map_offset_t v, vm_prot_t fault_type,
 			*pte = npte;
 			arm_sync_tt(pte);
 			pmap_tlb_flush_page(pmap, va);
+			pmap_promote_locked(pmap, va, pte);
 			kr = KERN_SUCCESS;
 		}
 	}

@@ -788,9 +788,22 @@ when phase 5 starts.
        firmware's note of low voltage and throttling every 5 s.
      - SpringBoard took 37% (26% at 1000 MHz), by putting the game's
        picture on the screen in software. The picture lies on its side, so
-       CoreAnimation's `image_sampler` reads down its columns. Over half of
-       SpringBoard's samples are at the one load of a pixel, which looks
-       like a cache miss for almost each.
+       CoreAnimation's `image_sampler` reads down its columns, and waited
+       for memory at nearly each pixel, for two reasons:
+       - Rows of 1920 bytes use only a quarter of the cache's sets on the
+         way down. `IOCoreSurface::spread_rows` makes the rows of such
+         surfaces an odd number of cache lines long (1952 bytes).
+       - A column goes through 160 pages of 4 KB, and the ARM1176 remembers
+         64. `pmap.c` now joins 16 entries that fit into one large page of
+         64 KB, for memory from `arm_contiguous_memory()`, and splits it
+         before changing a part. Boot argument `largepages=0` turns that
+         off, `largepages=2` allows it for all memory. `make test-threads`
+         tests it (`thread_test.c`), on a Pi with `threadtest=1`.
+     - The kernel's `memcpy` and `memset` now move whole cache lines, and
+       the screen's rows are copied once instead of twice.
+     - With all that, one view in the game went from 14.4 to about 18 pictures
+       a second (16.7 without the longer rows), and SpringBoard's part from 36
+       to 23%. The rest is the game's.
      - The game's own thread for it takes about half. It is Thumb code, which
        has no VFP instructions on ARMv6, so each sum of floats is a call.
    - Stopping a 3D job that never ends means a reset of the unit

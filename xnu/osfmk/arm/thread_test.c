@@ -392,6 +392,115 @@ user_test(void)
 	sleep_ms(50);
 }
 
+/* ---- large pages ---- */
+
+extern vm_offset_t	arm_contiguous_memory(vm_size_t size, uint32_t *physical);
+extern uint32_t		pmap_large_made, pmap_large_split;
+
+#define LARGE_VA	0x00200000u
+#define LARGE		0x10000u
+
+/* The words at the start of a program's 32 pages: do they say 0x100 + page? */
+static boolean_t
+pages_right(pmap_t pmap, uint32_t missing)
+{
+	boolean_t ok = TRUE, s = ml_set_interrupts_enabled(FALSE);
+	uint32_t i;
+
+	/* No thread switch and no fault in here. */
+	pmap_switch(pmap);
+	for (i = 0; i < 32; i++) {
+		if (i != missing && *(volatile uint32_t *)(LARGE_VA +
+		    i * PAGE_SIZE + 4 * i) != 0x100 + i)
+			ok = FALSE;
+	}
+	pmap_switch(kernel_pmap);
+	(void)ml_set_interrupts_enabled(s);
+	return ok;
+}
+
+static boolean_t
+translations_right(pmap_t pmap, uint32_t physical, uint32_t missing)
+{
+	uint32_t i;
+
+	for (i = 0; i < 32; i++) {
+		if (pmap_find_phys(pmap, LARGE_VA + i * PAGE_SIZE) !=
+		    (i == missing ? 0 : atop(physical) + i))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+large_page_test(void)
+{
+	uint32_t physical, made = pmap_large_made, split = pmap_large_split, i;
+	vm_offset_t memory = arm_contiguous_memory(3 * LARGE, &physical);
+	pmap_t pmap = pmap_create(0, FALSE);
+	boolean_t s;
+
+	check(memory != 0 && pmap != PMAP_NULL, "memory for large pages");
+	if (memory == 0 || pmap == PMAP_NULL)
+		return;
+	memory += -physical & (LARGE - 1);
+	physical += -physical & (LARGE - 1);
+	for (i = 0; i < 32; i++)
+		*(volatile uint32_t *)(memory + i * PAGE_SIZE + 4 * i) = 0x100 + i;
+
+	/* One short of two large pages, then the last. */
+	for (i = 0; i < 31; i++)
+		pmap_enter(pmap, LARGE_VA + i * PAGE_SIZE, atop(physical) + i,
+		    VM_PROT_READ | VM_PROT_WRITE, 0, TRUE);
+	check(pmap_large_made == made + 1, "16 pages become a large one");
+	check(translations_right(pmap, physical, 31) && pages_right(pmap, 31),
+	    "a large page beside small ones");
+	pmap_enter(pmap, LARGE_VA + i * PAGE_SIZE, atop(physical) + i,
+	    VM_PROT_READ | VM_PROT_WRITE, 0, TRUE);
+	check(pmap_large_made == made + 2 && pmap_large_split == split &&
+	    translations_right(pmap, physical, 32) && pages_right(pmap, 32),
+	    "two large pages");
+
+	/* Writing through one of them. */
+	s = ml_set_interrupts_enabled(FALSE);
+	pmap_switch(pmap);
+	*(volatile uint32_t *)(LARGE_VA + 0x5800) = 0x12345678;
+	pmap_switch(kernel_pmap);
+	(void)ml_set_interrupts_enabled(s);
+	check(*(volatile uint32_t *)(memory + 0x5800) == 0x12345678,
+	    "write to a large page");
+
+	/* Taking a page out of the middle, and putting it back. */
+	pmap_remove(pmap, LARGE_VA + 3 * PAGE_SIZE, LARGE_VA + 4 * PAGE_SIZE);
+	check(pmap_large_split == split + 1 && pmap->stats.resident_count == 31 &&
+	    translations_right(pmap, physical, 3) && pages_right(pmap, 3),
+	    "unmap a part of a large page");
+	pmap_enter(pmap, LARGE_VA + 3 * PAGE_SIZE, atop(physical) + 3,
+	    VM_PROT_READ | VM_PROT_WRITE, 0, TRUE);
+	check(pmap_large_made == made + 3 && translations_right(pmap, physical, 32) &&
+	    pages_right(pmap, 32), "the large page comes back");
+
+	/* Another page in its place: must not look like a large one. */
+	pmap_enter(pmap, LARGE_VA + 3 * PAGE_SIZE, atop(physical) + 4,
+	    VM_PROT_READ | VM_PROT_WRITE, 0, TRUE);
+	check(pmap_find_phys(pmap, LARGE_VA + 3 * PAGE_SIZE) == atop(physical) + 4 &&
+	    pages_right(pmap, 3), "a strange page in a large one's place");
+
+	pmap_protect(pmap, LARGE_VA + LARGE, LARGE_VA + LARGE + PAGE_SIZE,
+	    VM_PROT_READ);
+	check(translations_right(pmap, physical, 32) == FALSE &&
+	    pmap_find_phys(pmap, LARGE_VA + LARGE) == atop(physical) + 16 &&
+	    pages_right(pmap, 3), "protect a part of a large page");
+	pmap_page_protect(atop(physical) + 20, VM_PROT_NONE);
+	check(pmap_find_phys(pmap, LARGE_VA + 20 * PAGE_SIZE) == 0 &&
+	    pmap_find_phys(pmap, LARGE_VA + 21 * PAGE_SIZE) == atop(physical) + 21,
+	    "take a page from all its users");
+	pmap_remove(pmap, LARGE_VA, LARGE_VA + 2 * LARGE);
+	check(pmap->stats.resident_count == 0 && pmap->stats.wired_count == 0,
+	    "unmap large pages");
+	pmap_destroy(pmap);
+}
+
 /* ---- the lot ---- */
 
 void
@@ -448,6 +557,7 @@ arm_thread_selftest(boolean_t hold)
 	check(wait_for(&spin_done, 1), "preempted thread resumes");
 
 	user_test();
+	large_page_test();
 
 	kprintf("thread self-test: woke after %d us, %d handoffs\n", (int)t0, cont_handoffs);
 	if (failures)

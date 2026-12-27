@@ -56,9 +56,10 @@ say(const char *fmt, ...)
  * With the boot argument profile=1: where the processor is, 100 times a
  * second, to the USB console only, since the serial line is too slow for it.
  * "PF process kind pc lr user-pc user-lr thread", kind being i(dle), u(ser) or
- * k(ernel). tools/profile.py adds it up.
+ * k(ernel). tools/profile.py adds it up. "PP" gives the pictures so far.
  */
 int	arm_profile;
+uint32_t	arm_profile_pictures;	/* put on the screen so far */
 
 static void
 put_usb(char c)
@@ -83,7 +84,10 @@ sample(arm_saved_state_t *state)
 	task_t task = self->task;
 	arm_saved_state_t *user = self->machine.upcb;
 	int user_mode = (state->cpsr & 0x1F) == 0x10;
+	static int ticks;
 
+	if (++ticks % 100 == 0)
+		say_usb("PP %d\r\n", arm_profile_pictures);
 	say_usb("PF %d %c %x %x %x %x %x\r\n",
 	    task && task->bsd_info ? proc_pid(task->bsd_info) : 0,
 	    (self->state & TH_IDLE) ? 'i' : user_mode ? 'u' : 'k',

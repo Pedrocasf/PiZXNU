@@ -438,6 +438,7 @@ machine_startup(void)
  * Returns 0 if there is none.
  */
 vm_offset_t	arm_contiguous_memory(vm_size_t size, uint32_t *physical);
+extern void	pmap_allow_large(pmap_paddr_t start, vm_size_t size);
 
 vm_offset_t
 arm_contiguous_memory(vm_size_t size, uint32_t *physical)
@@ -448,5 +449,6 @@ arm_contiguous_memory(vm_size_t size, uint32_t *physical)
 	    0) != KERN_SUCCESS)
 		return 0;
 	*physical = (uint32_t)pages->phys_page << PAGE_SHIFT;
+	pmap_allow_large((pmap_paddr_t)*physical, round_page(size));
 	return phystokv((pmap_paddr_t)*physical);
 }
