@@ -128,12 +128,14 @@ END
     $cc $flags -c user/gles/eagltest.c -o build/eagltest.o &
     $cc $mesa -fvisibility=hidden -Ibuild/engine \
         -c user/gles/engine/engine.c -o build/engine/engine.o &
+    $cc $flags -Wextra -fvisibility=hidden -c user/gles/engine/pvrtc.c \
+        -o build/engine/pvrtc.o &
     for job in $(jobs -p); do wait "$job"; done
     link() { (cd "$out" && "$root/$sdk/c++" "$@" $targets -L"$root/$sdk" \
         -lIOKit -Wl,-dead_strip); }
     link "$root"/build/{gltest,pzgl,v3d_drm}.o -o "$root/build/gltest" &
     printf '_gli%s\n' '*' > build/engine/exports
-    link -dynamiclib -install_name "$engine" "$root/build/engine/engine.o" \
+    link -dynamiclib -install_name "$engine" "$root"/build/engine/{engine,pvrtc}.o \
         "$root"/build/{pzgl,v3d_drm}.o -lIOSurface -lGFXShared \
         -Wl,-exported_symbols_list,"$root/build/engine/exports" \
         -o "$root/build/engine/GLEngine" &

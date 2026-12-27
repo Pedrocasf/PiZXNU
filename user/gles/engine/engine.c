@@ -12,8 +12,11 @@
 #include "main/glheader.h"
 #include "main/mtypes.h"
 #include "main/context.h"
+#include "main/errors.h"
 #include "main/fbobject.h"
 #include "main/renderbuffer.h"
+#include "main/teximage.h"
+#include "main/texobj.h"
 #include "glapi/glapi.h"
 #include "pipe/p_context.h"
 #include "pipe/p_screen.h"
@@ -25,6 +28,7 @@
 #include "state_tracker/st_cb_bitmap.h"
 #include "state_tracker/st_cb_fbo.h"
 #include "../pzgl.h"
+#include "pvrtc.h"
 #include "renderer.h"
 
 #define EXPORT	__attribute__((visibility("default")))
@@ -100,6 +104,7 @@ struct engine {
 	/* The owner's, and one for each thread that has it current. */
 	volatile int		users;
 	struct view		*views;
+	char			*extensions;	/* Mesa's and ours */
 };
 
 struct function {
@@ -134,6 +139,7 @@ drop(struct engine *e)
 {
 	if (__sync_sub_and_fetch(&e->users, 1) == 0) {
 		pzgl_destroy(e->context);
+		free(e->extensions);
 		free(e);
 	}
 }
@@ -205,6 +211,163 @@ fill_table(struct engine *e, void **table)
 			table[(functions[i].place - TABLE_START) / 4] =
 			    functions[i].call;
 	}
+}
+
+/* ---- PVRTC textures, which only we have ---- */
+
+#define PVRTC_EXTENSION	"GL_IMG_texture_compression_pvrtc"
+
+/* GL_COMPRESSED_...: RGB with 4 and 2 bits, then RGBA. */
+static const GLint pvrtc_formats[] = { 0x8c00, 0x8c01, 0x8c02, 0x8c03 };
+#define PVRTC_FORMATS	4
+#define IS_PVRTC(f)	((f) >= 0x8c00 && (f) <= 0x8c03)
+#define PVRTC_BITS(f)	((f) & 1 ? 2 : 4)
+#define PVRTC_ALPHA(f)	(((f) & 2) != 0)
+
+static const GLubyte *
+call_glGetString(struct engine *e, GLenum name)
+{
+	const char *mesa = (const char *)mesa_glGetString(e, name);
+
+	if (name != GL_EXTENSIONS || mesa == NULL)
+		return (const GLubyte *)mesa;
+	if (e->extensions == NULL) {
+		size_t size = strlen(mesa) + sizeof(" " PVRTC_EXTENSION " ");
+
+		e->extensions = malloc(size);
+		if (e->extensions == NULL)
+			return (const GLubyte *)mesa;
+		snprintf(e->extensions, size, "%s%s" PVRTC_EXTENSION " ", mesa,
+		    mesa[0] != 0 && mesa[strlen(mesa) - 1] != ' ' ? " " : "");
+	}
+	return (const GLubyte *)e->extensions;
+}
+
+static void
+call_glGetIntegerv(struct engine *e, GLenum name, GLint *values)
+{
+	GLint count = 0;
+
+	mesa_glGetIntegerv(e, name, values);
+	if (name == GL_NUM_COMPRESSED_TEXTURE_FORMATS) {
+		*values += PVRTC_FORMATS;
+	} else if (name == GL_COMPRESSED_TEXTURE_FORMATS) {
+		mesa_glGetIntegerv(e, GL_NUM_COMPRESSED_TEXTURE_FORMATS,
+		    &count);
+		memcpy(values + count, pvrtc_formats, sizeof(pvrtc_formats));
+	}
+}
+
+/*
+ * As plain pixels, for all of a level: a new one, or what is in it. Without
+ * alpha 16 bits are enough, and take half of the memory.
+ */
+static void
+pvrtc_level(struct engine *e, GLenum target, GLint level, bool new,
+    GLsizei width, GLsizei height, GLenum format, GLsizei size,
+    const void *data, const char *who)
+{
+	struct gl_context *mesa = e->mesa;
+	struct gl_pixelstore_attrib *unpack = &mesa->Unpack, old = *unpack;
+	bool small = !PVRTC_ALPHA(format);
+	GLenum base = small ? GL_RGB : GL_RGBA;
+	GLenum type = small ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
+	void *pixels = NULL;
+
+	/* At most what the 3D unit can have. */
+	if (width <= 0 || height <= 0 || width > 2048 || height > 2048 ||
+	    (width & (width - 1)) != 0 || (height & (height - 1)) != 0 ||
+	    size < 0 || (size_t)size != pvrtc_size(PVRTC_BITS(format),
+	    (unsigned)width, (unsigned)height)) {
+		_mesa_error(mesa, GL_INVALID_VALUE, "%s(%d x %d, %d bytes)",
+		    who, width, height, size);
+		return;
+	}
+	if (data != NULL) {
+		pixels = malloc((size_t)width * (size_t)height *
+		    (small ? 2 : 4));
+		if (pixels == NULL || !pvrtc_unpack(data, PVRTC_BITS(format),
+		    (unsigned)width, (unsigned)height, small, pixels)) {
+			free(pixels);
+			_mesa_error(mesa, GL_OUT_OF_MEMORY, "%s", who);
+			return;
+		}
+	}
+	/* What the app has set for its own pictures is not for these. */
+	unpack->Alignment = 1;
+	unpack->RowLength = unpack->SkipPixels = unpack->SkipRows = 0;
+	if (new)
+		call_glTexImage2D(e, target, level, (GLint)base, width,
+		    height, 0, base, type, pixels);
+	else if (pixels != NULL)
+		call_glTexSubImage2D(e, target, level, 0, 0, width, height,
+		    base, type, pixels);
+	unpack->Alignment = old.Alignment;
+	unpack->RowLength = old.RowLength;
+	unpack->SkipPixels = old.SkipPixels;
+	unpack->SkipRows = old.SkipRows;
+	free(pixels);
+}
+
+static void
+call_glCompressedTexImage2D(struct engine *e, GLenum target, GLint level,
+    GLenum format, GLsizei width, GLsizei height, GLint border, GLsizei size,
+    const void *data)
+{
+	if (!IS_PVRTC(format)) {
+		mesa_glCompressedTexImage2D(e, target, level, format, width,
+		    height, border, size, data);
+		return;
+	}
+	ENTER(e);
+	if (border != 0) {
+		_mesa_error(e->mesa, GL_INVALID_VALUE,
+		    "glCompressedTexImage2D(border)");
+		return;
+	}
+	pvrtc_level(e, target, level, true, width, height, format, size, data,
+	    "glCompressedTexImage2D");
+}
+
+/* Only a whole level can change. */
+static void
+call_glCompressedTexSubImage2D(struct engine *e, GLenum target, GLint level,
+    GLint x, GLint y, GLsizei width, GLsizei height, GLenum format,
+    GLsizei size, const void *data)
+{
+	struct gl_texture_object *texture;
+	struct gl_texture_image *image = NULL;
+
+	if (!IS_PVRTC(format)) {
+		mesa_glCompressedTexSubImage2D(e, target, level, x, y, width,
+		    height, format, size, data);
+		return;
+	}
+	ENTER(e);
+	if (target != GL_TEXTURE_2D && (target <
+	    GL_TEXTURE_CUBE_MAP_POSITIVE_X || target >
+	    GL_TEXTURE_CUBE_MAP_NEGATIVE_Z)) {
+		_mesa_error(e->mesa, GL_INVALID_ENUM,
+		    "glCompressedTexSubImage2D(target)");
+		return;
+	}
+	if (level < 0 || level >= MAX_TEXTURE_LEVELS) {
+		_mesa_error(e->mesa, GL_INVALID_VALUE,
+		    "glCompressedTexSubImage2D(level)");
+		return;
+	}
+	texture = _mesa_get_current_tex_object(e->mesa, target);
+	if (texture != NULL)
+		image = _mesa_select_tex_image(texture, target, level);
+	if (image == NULL || x != 0 || y != 0 ||
+	    width != (GLsizei)image->Width ||
+	    height != (GLsizei)image->Height) {
+		_mesa_error(e->mesa, GL_INVALID_OPERATION,
+		    "glCompressedTexSubImage2D(not the whole level)");
+		return;
+	}
+	pvrtc_level(e, target, level, false, width, height, format, size, data,
+	    "glCompressedTexSubImage2D");
 }
 
 /* ---- Windows ---- */

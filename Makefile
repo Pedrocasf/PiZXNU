@@ -16,6 +16,8 @@
 #                Mach traps, fork, exec and faults in user programs
 #   make test-v3d-checks  test on this computer how the kernel checks jobs for
 #                the 3D unit (user/v3dcheck.c); needs no kernel
+#   make test-pvrtc  test on this computer how the OpenGL ES engine unpacks
+#                PVRTC textures (user/gles/pvrtctest.c); needs no kernel
 #   make ios-repair-image  build/kernel.repair.img: gives the folders of an older
 #                iOS card the right owners (user/fixowners.c)
 #   make gltest-image  build/kernel.gl.img: draws with OpenGL ES 2.0 on a real Pi,
@@ -96,7 +98,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image app-image install-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image app-image install-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-pvrtc test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -414,6 +416,9 @@ test-syscalls: full $(BUILD)/ramdisk.sys.img
 
 test-v3d-checks:
 	$(CURDIR)/boot/test-v3d-checks.sh
+
+test-pvrtc:
+	$(CURDIR)/boot/test-pvrtc.sh
 
 test-threads: full $(RAMDISK_IMG)
 	boot/qemu-threads.sh

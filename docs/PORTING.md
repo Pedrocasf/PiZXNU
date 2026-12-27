@@ -1058,9 +1058,19 @@ when phase 5 starts.
      with OpenGL ES 1.1: on a Pi Zero its menus, a new world, walking, the fog
      under water and a saved world work. Making the world took about three
      minutes; why, and how many pictures a second it draws, isn't measured.
-   - Missing in the engine: PVRTC textures (V3D has only ETC1, so they would
-     have to be unpacked), Apple's multisampling and fences, and textures
-     over an IOSurface. No app but our own has been tried.
+   - PVRTC textures (`GL_IMG_texture_compression_pvrtc`), which iOS's games
+     commonly use: V3D has only ETC1, so the engine unpacks them
+     (`user/gles/engine/pvrtc.c`) when an app hands them over. Those without
+     alpha become 16 bits a pixel, the others 32, which is 4 to 16 times the
+     memory of the packed ones, out of V3D's 64 MB. 1024 x 1024 pixels take
+     0.18 s (2 bits) to 0.28 s (4 bits) on a Pi Zero. For the weights of the
+     2-bit format's words with gaps, the Khronos specification refers to the
+     table with 0, 4 and 8; PowerVR's own decoder has 0, 3, 5 and 8, as here.
+     `make test-pvrtc` compares sums of 200 random pictures with those of that
+     decoder; `eagltest` draws all four formats. No game that uses them has
+     been tried.
+   - Missing in the engine: Apple's multisampling and fences, and textures
+     over an IOSurface.
    - The kernel's debugging checks went through the list of free pages twice
      for each page of a contiguous request. For V3D's 64 MB that took more
      than 30 s of each start. Requests of over 1 MB are now checked once

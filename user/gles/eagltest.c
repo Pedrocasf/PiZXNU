@@ -356,6 +356,115 @@ test(int api, id drawable)
 	PLAIN(context, "release");
 }
 
+/*
+ * PVRTC: the first rows of a picture have colour A of each word, here blue,
+ * the others B, red. Bit 6 of a word's place is a row in the second half.
+ */
+static void
+make_pvrtc(uint32_t *words, int count)
+{
+	int i;
+
+	for (i = 0; i < count; i++) {
+		words[2 * i] = i & 64 ? 0xffffffff : 0;
+		words[2 * i + 1] = 0xfc00801e;
+	}
+}
+
+static void
+test_pvrtc(int api, id drawable)
+{
+	static const GLfloat corners[] = { -1, -1, 1, -1, -1, 1, 1, 1 };
+	static uint32_t words[2 * 256 * 256];		/* 1024 x 1024 */
+	id context = make_context(api, NULL);
+	GLuint texture, framebuffer, renderbuffer, p;
+	GLint count = 0, formats[64] = { 0 }, i, found = 0;
+	double began;
+
+	if (context == NULL || !use(context)) {
+		check(0, "a context for textures");
+		return;
+	}
+	check(strstr((const char *)glGetString(GL_EXTENSIONS),
+	    "GL_IMG_texture_compression_pvrtc") != NULL, "PVRTC is offered");
+	glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &count);
+	if (count <= 64)
+		glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS, formats);
+	for (i = 0; i < 64; i++)
+		found += formats[i] >= 0x8c00 && formats[i] <= 0x8c03;
+	check(found == 4, "in four formats");
+	glGenTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8c02, 64, 48, 0, 1536,
+	    words);
+	check(glGetError() == GL_INVALID_VALUE, "not with 48 rows");
+	glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8c02, 64, 64, 0, 2047,
+	    words);
+	check(glGetError() == GL_INVALID_VALUE, "nor too few bytes");
+	began = now();
+	glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8c02, 1024, 1024, 0,
+	    sizeof(words), words);
+	printf("eagltest: 1024 x 1024 of 4 bits in %.0f ms\n", now() - began);
+	began = now();
+	glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8c01, 1024, 1024, 0,
+	    sizeof(words) / 2, words);
+	printf("eagltest: 1024 x 1024 of 2 bits in %.0f ms\n", now() - began);
+	check(glGetError() == 0, "large ones");
+
+	if (api == 2) {
+		glGenFramebuffers(1, &framebuffer);
+		glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+		glGenRenderbuffers(1, &renderbuffer);
+		glBindRenderbuffer(GL_RENDERBUFFER, renderbuffer);
+		storage(context, drawable);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER,
+		    GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer);
+		glViewport(0, 0, WIDTH, HEIGHT);
+		p = glCreateProgram();
+		glAttachShader(p, shader(GL_VERTEX_SHADER,
+		    "attribute vec4 at; varying vec2 t; void main() {"
+		    " t = at.xy * 0.5 + 0.5; gl_Position = at; }"));
+		glAttachShader(p, shader(GL_FRAGMENT_SHADER,
+		    "precision mediump float; varying vec2 t;"
+		    "uniform sampler2D s;"
+		    "void main() { gl_FragColor = texture2D(s, t); }"));
+		glBindAttribLocation(p, 0, "at");
+		glLinkProgram(p);
+		glUseProgram(p);
+		glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, corners);
+		glEnableVertexAttribArray(0);
+	}
+	for (i = 0; i < 4; i++) {
+		GLsizei size = 64 * 64 / (i & 1 ? 4 : 2);
+
+		/* The app's own settings must not matter. */
+		glPixelStorei(GL_UNPACK_ALIGNMENT, 8);
+		memset(words, 0, (size_t)size);
+		glCompressedTexImage2D(GL_TEXTURE_2D, 0, 0x8c00 + (GLenum)i,
+		    64, 64, 0, size, words);
+		make_pvrtc(words, size / 8);
+		glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 64, 64,
+		    0x8c00 + (GLenum)i, size, words);
+		check(glGetError() == 0, "a texture, and new pixels for it");
+		if (api != 2)
+			continue;
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		check(present(context), "it is presented");
+		shown(WIDTH / 2, HEIGHT - 3 - HEIGHT / 8, 0x0000ff,
+		    "its first rows are blue");
+		shown(WIDTH / 2, 3 + HEIGHT / 8, 0xff0000, "its last ones red");
+	}
+	glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 32, 64, 0x8c02, 1024,
+	    words);
+	check(glGetError() == GL_INVALID_OPERATION, "no part of a level");
+	if (api == 2)
+		storage(context, NULL);
+	use(NULL);
+	PLAIN(context, "release");
+}
+
 /* Where it stopped, and in what, for tools/prefix's nm. */
 static void
 where(const char *what, uintptr_t address)
@@ -417,6 +526,8 @@ main(void)
 		test(2, drawable);
 		test(1, drawable);
 		test(2, drawable);
+		test_pvrtc(1, drawable);
+		test_pvrtc(2, drawable);
 	}
 	PLAIN(pool, "release");
 	printf("eagltest: %s, %d checks, %d failed\n", failures ? "FAILED" :

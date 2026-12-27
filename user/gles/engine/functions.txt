@@ -1,6 +1,7 @@
 # The functions that OpenGLES.framework of iOS 4.2.1 hands on to an engine,
 # and where in the context's private part it looks for each (hexadecimal).
-# tools/make-gl-table.py makes C of it.
+# tools/make-gl-table.py makes C of it. For those with "own", engine.c does
+# something itself.
 14 glAlphaFunc
 24 glBindTexture
 2c glBlendFunc
@@ -32,11 +33,11 @@ fc glDeleteTextures
 19c glGetBooleanv
 1a8 glGetError
 1ac glGetFloatv
-1b0 glGetIntegerv
+1b0 glGetIntegerv own
 1b4 glGetLightfv
 1c8 glGetMaterialfv
 1dc glGetPointerv
-1e4 glGetString
+1e4 glGetString own
 1e8 glGetTexEnvfv
 1ec glGetTexEnviv
 1fc glGetTexImage
@@ -97,9 +98,9 @@ fc glDeleteTextures
 568 glActiveTexture
 5d4 glMultiTexCoord4f
 5fc glCompressedTexImage3D
-600 glCompressedTexImage2D
+600 glCompressedTexImage2D own
 608 glCompressedTexSubImage3D
-60c glCompressedTexSubImage2D
+60c glCompressedTexSubImage2D own
 664 glDrawRangeElements
 738 glBlendEquationSeparate
 738 glBlendEquationSeparateOES
