@@ -8,6 +8,7 @@ param([string]$Image, [string]$Update, [string]$Grow, [int]$Disk = -1,
       [switch]$Write, [long]$Size, [string]$Id, [string]$Report)
 $ErrorActionPreference = 'Stop'
 $GB = 1000000000
+$lent = $null
 
 # Cards only: never the disk Windows is on, nor one too big to be a card.
 function Get-Cards {
@@ -20,7 +21,7 @@ function Get-Volumes($d) {
         Get-Volume -ErrorAction SilentlyContinue)
 }
 function Show-Card($d) {
-    $v = @(Get-Volumes $d | ForEach-Object { "$($_.DriveLetter): '$($_.FileSystemLabel)'" })
+    $v = @(Get-Volumes $d | ForEach-Object { "$(if ($_.DriveLetter) { "$($_.DriveLetter): " })'$($_.FileSystemLabel)'" })
     "disk $($d.Number), $($d.FriendlyName), $([math]::Round($d.Size / $GB, 1)) GB, $(if ($v) { $v -join ', ' } else { 'no volumes Windows knows' })"
 }
 # The boot partition, if tools/install-sd made this card. Windows may have given
@@ -91,19 +92,23 @@ try {
     }
 
     if ($Update) {
-        if (-not $boot.DriveLetter) { throw "Windows gave the card's partition PIBOOT no drive letter. Take the card out and put it in again, or give it one in Disk Management" }
-        $at = "$($boot.DriveLetter):\"
+        $letter = $boot.DriveLetter
+        if (-not $letter) {
+            Add-Type -Path "$PSScriptRoot\install-sd.cs"
+            $letter = $lent = [PiCard]::Lend($boot.Path)
+        }
+        $at = "${letter}:\"
         "Updating the kernel on $(Show-Card $d)"
         $want = (Get-FileHash -LiteralPath $Update).Hash
         if ((Get-FileHash "${at}kernel.img").Hash -eq $want) { 'The card has this kernel already.'; exit 0 }
         # The old one stays until the new one is there and right.
         Copy-Item -LiteralPath $Update "${at}kernel.new" -Force
-        Write-VolumeCache -DriveLetter $boot.DriveLetter
+        $boot | Write-VolumeCache
         if ((Get-FileHash "${at}kernel.new").Hash -ne $want) { throw 'the new kernel reads back differently; the old one is still in place' }
         if (Test-Path "${at}kernel.old") { Remove-Item "${at}kernel.old" }
         Rename-Item "${at}kernel.img" 'kernel.old'
         Rename-Item "${at}kernel.new" 'kernel.img'
-        Write-VolumeCache -DriveLetter $boot.DriveLetter
+        $boot | Write-VolumeCache
         if ((Get-FileHash "${at}kernel.img").Hash -ne $want) { throw 'the kernel on the card is not right: rename kernel.old to kernel.img' }
         'Done. The kernel before it is still there, as kernel.old.'
         'Eject the card in Windows, then put it in the Pi.'
@@ -125,4 +130,6 @@ try {
 } catch {
     [Console]::Error.WriteLine("install-sd: $($_.Exception.Message)")
     exit 1
+} finally {
+    if ($lent) { [PiCard]::Unlend($lent, $boot.Path) }
 }

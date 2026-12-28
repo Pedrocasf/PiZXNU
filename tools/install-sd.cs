@@ -12,6 +12,8 @@ public static class PiCard {
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool DeviceIoControl(SafeFileHandle h, uint code, IntPtr a, int an,
         IntPtr b, int bn, out int got, IntPtr overlapped);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool DefineDosDevice(uint flags, string letter, string target);
     const uint LockVolume = 0x90018, DismountVolume = 0x90020;
     const int MB = 1 << 20, Sector = 512, Block = 4096, BlockBits = Block * 8;
 
@@ -73,6 +75,21 @@ public static class PiCard {
             }
             Console.WriteLine();
         }
+    }
+
+    // A drive letter only for this user and until Unlend, for a volume without
+    // one. volume is its path as Get-Volume has it: \\?\Volume{...}\
+    static string Target(string volume) { return @"\??\" + volume.Substring(4).TrimEnd('\\'); }
+    public static string Lend(string volume) {
+        for (char c = 'Z'; c > 'F'; c--) {
+            if (Array.IndexOf(Environment.GetLogicalDrives(), c + @":\") >= 0) continue;
+            if (!DefineDosDevice(1, c + ":", Target(volume))) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return c.ToString();
+        }
+        throw new IOException("no drive letter is free");
+    }
+    public static void Unlend(string letter, string volume) {
+        DefineDosDevice(1 | 2 | 4, letter + ":", Target(volume));       // only if it is that one
     }
 
     static uint Little(byte[] b, int at) { return BitConverter.ToUInt32(b, at); }
