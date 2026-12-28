@@ -23,11 +23,13 @@ function Show-Card($d) {
     $v = @(Get-Volumes $d | ForEach-Object { "$($_.DriveLetter): '$($_.FileSystemLabel)'" })
     "disk $($d.Number), $($d.FriendlyName), $([math]::Round($d.Size / $GB, 1)) GB, $(if ($v) { $v -join ', ' } else { 'no volumes Windows knows' })"
 }
-# The boot partition, if tools/install-sd made this card.
+# The boot partition, if tools/install-sd made this card. Windows may have given
+# it no drive letter.
 function Get-Boot($d) {
-    Get-Volumes $d | Where-Object { $_.DriveLetter -and $_.FileSystemLabel -eq 'PIBOOT' -and
-        (Test-Path "$($_.DriveLetter):\kernel.img") -and (Test-Path "$($_.DriveLetter):\bootcode.bin") } |
-        Select-Object -First 1
+    $kinds = @(Get-Partition -DiskNumber $d.Number -ErrorAction SilentlyContinue | ForEach-Object { $_.MbrType }) -join ' '
+    if ($kinds -eq '12 175 175') {
+        Get-Volumes $d | Where-Object { $_.FileSystemLabel -eq 'PIBOOT' } | Select-Object -First 1
+    }
 }
 
 function Write-Card {
@@ -89,6 +91,7 @@ try {
     }
 
     if ($Update) {
+        if (-not $boot.DriveLetter) { throw "Windows gave the card's partition PIBOOT no drive letter. Take the card out and put it in again, or give it one in Disk Management" }
         $at = "$($boot.DriveLetter):\"
         "Updating the kernel on $(Show-Card $d)"
         $want = (Get-FileHash -LiteralPath $Update).Hash
