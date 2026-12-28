@@ -28,3 +28,7 @@ CMakeUserPresets.json
 *.img3
 dyld_shared_cache_*
 /ios-files/
+
+# Apps to try, and the marks Windows puts on downloads: never commit
+*.ipa
+*:Zone.Identifier
