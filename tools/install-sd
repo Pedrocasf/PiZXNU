@@ -73,9 +73,12 @@ step() {        # text, command...
     "$@" >> "$log" 2>&1 || { tail -n 20 "$log" >&2; fail "that failed; all of it is in $log"; }
 }
 : > "$log"
-if [ ! -x "$root/tools/prefix/bin/arm-apple-darwin10-ld" ] || [ ! -x "$root/tools/prefix/bin/mig" ]; then
+# Look for every tool the build needs: an interrupted run leaves only some of them.
+for tool in arm-apple-darwin10-ld mig config kextsymboltool setsegname doconf unifdef csh; do
+    [ ! -x "$root/tools/prefix/bin/$tool" ] || continue
     step "Building the tools (only the first time; this takes a while) ..." "$root/tools/build-toolchain.sh"
-fi
+    break
+done
 step "Building the kernel and OpenGL ES ..." make -C "$root" sdcard-ios
 kernel="$root/build/sdcard-ios/kernel.img"
 
