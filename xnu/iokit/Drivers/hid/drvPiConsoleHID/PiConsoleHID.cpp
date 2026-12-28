@@ -26,6 +26,7 @@
 #include <kern/thread_call.h>
 #include <kern/clock.h>
 #include <pexpert/arm/console_input.h>
+#include "../../graphics/drvBCM2835Display/BCM2835Display.h"
 
 #define QUEUE_BYTES		8192
 #define EVENTS_WAITING		256u	/* a power of 2 */
@@ -291,11 +292,19 @@ IOHIDEventService::newUserClient(task_t task, void *security_id, UInt32 type,
 	return kIOReturnSuccess;
 }
 
-/* Settings of a real touch panel (scan rate, power); none apply here. */
+/*
+ * Settings of a real touch panel (scan rate, power); none apply here. But iOS
+ * also says how the app in front is turned.
+ */
 IOReturn
 IOHIDEventService::setProperties(OSObject *properties)
 {
-	(void)properties;
+	OSDictionary *d = OSDynamicCast(OSDictionary, properties);
+	OSNumber *turned = d == NULL ? NULL :
+	    OSDynamicCast(OSNumber, d->getObject("GraphicsOrientation"));
+
+	if (turned != NULL)
+		bcm2835_display_app_turned(turned->unsigned32BitValue());
 	return kIOReturnSuccess;
 }
 
@@ -642,6 +651,9 @@ PiConsoleHID::handle(const pe_arm_input_t *in)
 			break;			/* lifted twice */
 		fDown = in->down;
 		fTouch->touch(in->x, in->y, in->down, changed);
+		break;
+	case PE_ARM_INPUT_TURN:
+		bcm2835_display_set_turn(in->usage);
 		break;
 	case PE_ARM_INPUT_CLOCK:
 		set_clock(in->seconds);

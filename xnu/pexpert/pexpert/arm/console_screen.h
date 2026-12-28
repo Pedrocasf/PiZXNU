@@ -9,7 +9,8 @@
  *
  * S is in hexadecimal; LL and CC are as in pexpert/arm/console_net.h. The L
  * bytes are the number of tiles N (plus 0x8000 if more parts of the same
- * picture follow: show it when they are here), N tile numbers, and the tiles' pixels as
+ * picture follow: show it when they are here, plus 0x1000 for each quarter turn
+ * clockwise with which to show it: for apps in landscape), N tile numbers, and the tiles' pixels as
  * one raw deflate stream, numbers of two bytes each, the low one first. Tile T
  * is 16x16 pixels at column T % 20 and row T / 20, a row after the other; a
  * pixel has 5 bits of red (the upper ones), 6 of green and 5 of blue.
@@ -23,6 +24,7 @@
 
 #define PE_ARM_SCREEN_TILES	32u	/* at most, in one part */
 #define PE_ARM_SCREEN_MORE	0x8000u
+#define PE_ARM_SCREEN_TURN	12	/* where the 2 bits of the turn are */
 #define PE_ARM_SCREEN_MAX	17000u	/* the largest L */
 
 /*

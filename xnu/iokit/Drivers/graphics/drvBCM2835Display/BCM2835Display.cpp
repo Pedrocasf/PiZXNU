@@ -12,6 +12,9 @@
  * scales to the HDMI screen. Pictures are copied into it, so what a process
  * draws later never shows by accident, and memory need not be contiguous.
  *
+ * For an app in landscape the picture is turned on its way there, and the
+ * framebuffer gets another shape, so that it fills the screen.
+ *
  * A PC can ask for the picture too (pexpert/arm/console_screen.h). While it
  * does, a thread sends the tiles that changed since they were last sent.
  *
@@ -28,6 +31,7 @@
 #include <libkern/zlib.h>
 #include <pexpert/arm/console_screen.h>
 
+#include "BCM2835Display.h"
 #include "IOCoreSurface.h"
 
 extern "C" kern_return_t kernel_thread_start_priority(
@@ -49,6 +53,8 @@ extern "C" uint32_t arm_profile_pictures;
 #define TILE_ROWS		(SCREEN_HEIGHT / TILE)
 #define TILE_BYTES		(TILE * TILE * 2)
 #define COPY_BYTES		(SCREEN_WIDTH * SCREEN_HEIGHT * 2)
+#define WHOLE_BYTES		(SCREEN_WIDTH * SCREEN_HEIGHT * 4)
+#define KEEP			0xffffffffu
 #define COPY_PRIORITY		31	/* that of an ordinary program */
 
 /* Property mailbox tags. */
@@ -110,12 +116,17 @@ public:
 	void			addClient(IOMobileFramebufferUserClient *client);
 	void			removeClient(IOMobileFramebufferUserClient *client);
 	void			startTicking(void);
+	void			chooseTurn(uint32_t mode, uint32_t app);
 
 private:
 	IOLock			*fLock;		/* layers and framebuffer */
 	IOLock			*fClientLock;	/* clients and ticking */
 	IOMemoryMap		*fMap;
-	uint8_t			*fPixels;	/* the screen's top left */
+	uint8_t			*fPixels;	/* the screen's top left, or NULL */
+	uint32_t		fScreenWidth, fScreenHeight;	/* shape, or 0 */
+	uint32_t		fTurnMode;	/* DISPLAY_TURN_..., or fixed */
+	uint32_t		fAppTurn, fTurn;	/* quarters, clockwise */
+	uint32_t		*fWhole;	/* a picture to be turned */
 	uint32_t		fPitch;
 	uint32_t		*fRow;		/* one row being put together */
 	DisplayLayer		fLayers[SCREEN_LAYERS];
@@ -139,6 +150,7 @@ private:
 	/* The thread's own: the picture it is sending. */
 	uint16_t		*fSent;
 	uint32_t		fToSend[TILE_ROWS];
+	uint32_t		fSentTurn;
 	uint8_t			*fPart, *fTiles;
 	z_stream		fPacker;
 
@@ -149,7 +161,8 @@ private:
 	static void		sender(void *self, wait_result_t);
 	static void		pictureWanted(void *self, int wanted);
 
-	bool			openFramebuffer(void);
+	bool			openFramebuffer(uint32_t turn);
+	void			turnPicture(const uint8_t *from, uint32_t pitch);
 	bool			setLayer(uint32_t layer, uint32_t surface,
 				    const FramebufferRect *source,
 				    const FramebufferRect *dest);
@@ -388,25 +401,42 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector,
 #define super IOMobileFramebuffer
 OSDefineMetaClassAndStructors(AppleM2CLCD, IOMobileFramebuffer)
 
+static AppleM2CLCD	*the_display;
+
 /*
- * Asks the firmware for a framebuffer. It has the shape of the connected
- * screen, so that pixels stay square, and ours is in the middle of it.
+ * Asks the firmware for a framebuffer, or for another one. It has the shape of
+ * the connected screen, so that pixels stay square, and our picture, turned so
+ * many quarters, is in the middle of it. With fLock held.
  */
 bool
-AppleM2CLCD::openFramebuffer(void)
+AppleM2CLCD::openFramebuffer(uint32_t turn)
 {
 	uint32_t query[] = { 0, 0, TAG_GET_PHYSICAL, 8, 0, 0, 0, 0 };
-	uint32_t width = SCREEN_WIDTH, height = SCREEN_HEIGHT;
+	uint32_t across = turn & 1 ? SCREEN_HEIGHT : SCREEN_WIDTH;
+	uint32_t down = turn & 1 ? SCREEN_WIDTH : SCREEN_HEIGHT;
+	uint32_t width = across, height = down;
 	uint32_t base, size, x, y;
 	IOMemoryDescriptor *md;
 
-	if (pe_arm_mbox_call(query, sizeof(query)) == 0 &&
+	/* Later the answer would be the shape of our own framebuffer. */
+	if (fMap == NULL && fScreenWidth == 0 &&
+	    pe_arm_mbox_call(query, sizeof(query)) == 0 &&
 	    (query[4] & TAG_ANSWERED) && query[5] >= 64 && query[6] >= 64 &&
 	    query[5] <= 8192 && query[6] <= 8192) {
-		if (query[5] * SCREEN_HEIGHT >= query[6] * SCREEN_WIDTH)
-			width = (SCREEN_HEIGHT * query[5] / query[6] + 1) & ~1u;
+		fScreenWidth = query[5];
+		fScreenHeight = query[6];
+	}
+	if (fScreenWidth != 0) {
+		if (fScreenWidth * down >= fScreenHeight * across)
+			width = (down * fScreenWidth / fScreenHeight + 1) & ~1u;
 		else
-			height = (SCREEN_WIDTH * query[6] / query[5] + 1) & ~1u;
+			height = (across * fScreenHeight / fScreenWidth + 1) &
+			    ~1u;
+	}
+	fPixels = NULL;
+	if (fMap != NULL) {
+		fMap->release();
+		fMap = NULL;
 	}
 
 	uint32_t msg[] = {
@@ -429,7 +459,7 @@ AppleM2CLCD::openFramebuffer(void)
 	base = msg[28] & GPU_BUS_MASK;
 	size = msg[29];
 	fPitch = msg[33];
-	if (base == 0 || width < SCREEN_WIDTH || height < SCREEN_HEIGHT ||
+	if (base == 0 || width < across || height < down ||
 	    width > 8192 || height > 8192 || msg[20] != 32 ||
 	    fPitch < width * 4 || size < fPitch * height) {
 		IOLog("AppleM2CLCD: unusable framebuffer: %ux%u, %u bits, "
@@ -448,11 +478,11 @@ AppleM2CLCD::openFramebuffer(void)
 
 	uint8_t *all = (uint8_t *)(uintptr_t)fMap->getAddress();
 	bzero(all, fPitch * height);
-	x = (width - SCREEN_WIDTH) / 2;
-	y = (height - SCREEN_HEIGHT) / 2;
+	x = (width - across) / 2;
+	y = (height - down) / 2;
 	fPixels = all + y * fPitch + x * 4;
 	IOLog("AppleM2CLCD: %ux%u in a framebuffer of %ux%u at 0x%x\n",
-	    SCREEN_WIDTH, SCREEN_HEIGHT, width, height, base);
+	    across, down, width, height, base);
 	return true;
 }
 
@@ -470,7 +500,13 @@ AppleM2CLCD::start(IOService *provider)
 	fRow = IONew(uint32_t, SCREEN_WIDTH);
 	fTick = thread_call_allocate(tick, this);
 	if (fLock == NULL || fClientLock == NULL || fRow == NULL ||
-	    fTick == NULL || !openFramebuffer())
+	    fTick == NULL)
+		return false;
+	fTurnMode = DISPLAY_TURN_AUTOMATIC;
+	if (PE_parse_boot_argn("turn", &fTurnMode, sizeof(fTurnMode)) &&
+	    fTurnMode > DISPLAY_TURN_AUTOMATIC)
+		fTurnMode = DISPLAY_TURN_AUTOMATIC;
+	if (!openFramebuffer(0))
 		return false;
 	clock_interval_to_absolutetime_interval(1000000 / FRAMES_PER_SECOND,
 	    kMicrosecondScale, &frame);
@@ -503,6 +539,8 @@ AppleM2CLCD::start(IOService *provider)
 		thread_deallocate(thread);
 		pe_arm_set_screen_handler(pictureWanted, this);
 	}
+	chooseTurn(fTurnMode, 0);
+	the_display = this;		/* and it stays */
 	registerService();
 	return true;
 }
@@ -510,6 +548,8 @@ AppleM2CLCD::start(IOService *provider)
 void
 AppleM2CLCD::free(void)
 {
+	if (fWhole != NULL)
+		IOFree(fWhole, WHOLE_BYTES);
 	for (uint32_t i = 0; i < SCREEN_LAYERS; i++) {
 		if (fLayers[i].surface != NULL)
 			fLayers[i].surface->drop();
@@ -712,14 +752,120 @@ AppleM2CLCD::plainRow(uint32_t y)
 	    (l->source.y + y) * s->bytes_per_row) + l->source.x;
 }
 
+/*
+ * Puts a picture into the framebuffer, turned. For a quarter turn a row of the
+ * screen is a column of the picture, whose pixels lie in as many cache lines,
+ * so it goes 8 rows of the picture at a time.
+ */
+void
+AppleM2CLCD::turnPicture(const uint8_t *from, uint32_t pitch)
+{
+	const int32_t step = (int32_t)(pitch / 4);
+
+	if (fTurn == 2) {
+		for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
+			const uint32_t *p = (const uint32_t *)(from +
+			    (SCREEN_HEIGHT - 1 - y) * pitch) + SCREEN_WIDTH;
+			uint32_t *to = (uint32_t *)(fPixels + y * fPitch);
+
+			for (uint32_t x = 0; x < SCREEN_WIDTH; x++)
+				*to++ = *--p;
+		}
+		return;
+	}
+	for (uint32_t x = 0; x < SCREEN_HEIGHT; x += 8) {
+		/* Clockwise the lowest row comes to the left. */
+		const uint32_t *row = (const uint32_t *)(from +
+		    (fTurn == 1 ? SCREEN_HEIGHT - 1 - x : x) * pitch);
+		int32_t next = fTurn == 1 ? -step : step;
+
+		for (uint32_t y = 0; y < SCREEN_WIDTH; y++) {
+			const uint32_t *p = row +
+			    (fTurn == 1 ? y : SCREEN_WIDTH - 1 - y);
+			uint32_t *to = (uint32_t *)(fPixels + y * fPitch) + x;
+
+			to[0] = p[0];
+			to[1] = p[next];
+			to[2] = p[2 * next];
+			to[3] = p[3 * next];
+			to[4] = p[4 * next];
+			to[5] = p[5 * next];
+			to[6] = p[6 * next];
+			to[7] = p[7 * next];
+		}
+	}
+}
+
+/* Changes how to choose, or the app's own turn; the other is KEEP. */
+void
+AppleM2CLCD::chooseTurn(uint32_t mode, uint32_t app)
+{
+	uint32_t turn;
+
+	IOLockLock(fLock);
+	if (mode != KEEP)
+		fTurnMode = mode;
+	if (app != KEEP)
+		fAppTurn = app;
+	turn = fTurnMode < DISPLAY_TURN_AUTOMATIC ? fTurnMode : fAppTurn;
+	if (turn != 0 && fWhole == NULL) {
+		fWhole = (uint32_t *)IOMalloc(WHOLE_BYTES);
+		if (fWhole == NULL)
+			turn = 0;
+	}
+	if (turn != fTurn) {
+		uint32_t old = fTurn;
+
+		fTurn = turn;
+		if (((turn ^ old) & 1) && !openFramebuffer(turn)) {
+			fTurn = old;
+			(void)openFramebuffer(old);
+		}
+		draw();
+		/* The PC has to know, even if no pixel is new. */
+		for (uint32_t i = 0; i < TILE_ROWS; i++)
+			fChanged[i] = (1u << TILE_COLUMNS) - 1;
+	}
+	IOLockUnlock(fLock);
+}
+
+extern "C" void
+bcm2835_display_set_turn(uint32_t turn)
+{
+	if (the_display != NULL && turn <= DISPLAY_TURN_AUTOMATIC)
+		the_display->chooseTurn(turn, KEEP);
+}
+
+extern "C" void
+bcm2835_display_app_turned(uint32_t orientation)
+{
+	/* With 3 the top is at the left edge, with 4 at the right one. */
+	static const uint8_t turns[] = { 0, 0, 2, 1, 3 };
+
+	if (the_display != NULL && orientation < sizeof(turns))
+		the_display->chooseTurn(KEEP, turns[orientation]);
+}
+
 void
 AppleM2CLCD::draw(void)
 {
+	const uint32_t *plain = fTurn != 0 && !fCopying ? plainRow(0) : NULL;
+
+	if (fPixels == NULL)
+		return;			/* the firmware gave none */
+	if (plain != NULL) {
+		turnPicture((const uint8_t *)plain,
+		    fLayers[0].surface->bytes_per_row);
+		return;
+	}
 	for (uint32_t y = 0; y < SCREEN_HEIGHT; y++) {
-		const uint32_t *row = fCopying ? NULL : plainRow(y);
+		const uint32_t *row = fCopying || fTurn != 0 ? NULL :
+		    plainRow(y);
+		void *to = fTurn != 0 ? (void *)(fWhole + y * SCREEN_WIDTH) :
+		    fPixels + y * fPitch;
 
 		if (row != NULL) {
-			bcopy(row, fPixels + y * fPitch, SCREEN_WIDTH * 4);
+			bcopy(row, to, SCREEN_WIDTH * 4);
 			continue;
 		}
 		bzero(fRow, SCREEN_WIDTH * 4);
@@ -727,10 +873,12 @@ AppleM2CLCD::draw(void)
 			if (fLayers[i].surface != NULL)
 				drawLayerRow(&fLayers[i], y, i != 0);
 		}
-		bcopy(fRow, fPixels + y * fPitch, SCREEN_WIDTH * 4);
+		bcopy(fRow, to, SCREEN_WIDTH * 4);
 		if (fCopying)
 			copyRow(y);
 	}
+	if (fTurn != 0)
+		turnPicture((const uint8_t *)fWhole, SCREEN_WIDTH * 4);
 	if (fCopying)
 		thread_wakeup((event_t)&fWanted);
 }
@@ -903,7 +1051,7 @@ AppleM2CLCD::takeTiles(void)
 		}
 	}
 	fPart[0] = (uint8_t)count;
-	fPart[1] = (uint8_t)(more >> 8);
+	fPart[1] = (uint8_t)((more | fSentTurn << PE_ARM_SCREEN_TURN) >> 8);
 	return count;
 }
 
@@ -928,6 +1076,7 @@ AppleM2CLCD::sendCopies(void)
 			bcopy(fCopy, fSent, COPY_BYTES);
 			bcopy(fChanged, fToSend, sizeof(fToSend));
 			bzero(fChanged, sizeof(fChanged));
+			fSentTurn = fTurn;
 		}
 		if (fCopying)
 			count = takeTiles();

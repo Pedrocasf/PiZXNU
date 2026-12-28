@@ -18,10 +18,12 @@ public class PiScreen : Control {
 
     readonly Bitmap picture = new Bitmap(W, H, PixelFormat.Format16bppRgb565);
     readonly Bitmap shown = new Bitmap(W, H, PixelFormat.Format16bppRgb565);
+    Bitmap turned = new Bitmap(1, 1);
     byte[] buf = new byte[65536];
     int have;
     DateTime since;
     public int Pictures;        // 0: this kernel sends none
+    public int Turn;            // quarters clockwise with which to show it
     public bool NeedAll = true; // ask the Pi for all of it
 
     public PiScreen() {
@@ -91,7 +93,7 @@ public class PiScreen : Control {
     }
 
     bool Take(int at, int size) {
-        int count = buf[at] | (buf[at + 1] & 0x7F) << 8;
+        int count = buf[at] | (buf[at + 1] & 0x0F) << 8;
         bool more = (buf[at + 1] & 0x80) != 0;  // of the same picture: do not show it yet
         if (count == 0 || count > Tiles || 2 + 2 * count > size) return false;
         byte[] pixels = new byte[count * TileBytes];
@@ -115,10 +117,15 @@ public class PiScreen : Control {
         picture.UnlockBits(bits);
         if (more) return true;
         Pictures++;
+        Turn = buf[at + 1] >> 4 & 3;
         using (Graphics g = Graphics.FromImage(shown)) {
             g.CompositingMode = CompositingMode.SourceCopy;
             g.DrawImageUnscaled(picture, 0, 0);
         }
+        turned.Dispose();
+        turned = (Bitmap)shown.Clone();
+        turned.RotateFlip(Turn == 1 ? RotateFlipType.Rotate90FlipNone : Turn == 2 ? RotateFlipType.Rotate180FlipNone :
+            Turn == 3 ? RotateFlipType.Rotate270FlipNone : RotateFlipType.RotateNoneFlipNone);
         Invalidate();
         return true;
     }
@@ -132,7 +139,7 @@ public class PiScreen : Control {
         e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
         using (ImageAttributes edge = new ImageAttributes()) {
             edge.SetWrapMode(WrapMode.TileFlipXY);
-            e.Graphics.DrawImage(shown, ClientRectangle, 0, 0, W, H, GraphicsUnit.Pixel, edge);
+            e.Graphics.DrawImage(turned, ClientRectangle, 0, 0, turned.Width, turned.Height, GraphicsUnit.Pixel, edge);
         }
     }
 }

@@ -858,7 +858,8 @@ when phase 5 starts.
      before a newer one is looked at, and the PC shows it once it is complete:
      about 10 to 16 a second on a Pi Zero while everything moves (2026-12-26). `tools/pi_screen.cs` draws it for `--touch`, and
      `tools/piload --screen FILE.png` keeps it in a file (`IOS_PICTURE` for
-     `boot/qemu-ios.sh`), where it is the same as the HDMI picture.
+     `boot/qemu-ios.sh`), where it is the same as the HDMI picture
+     of an upright app.
    - `PiNetwork` is `en0`. iOS's configd finds it in the I/O registry as an
      `IOEthernetInterface` with a unit number, and sets it up with DHCP by
      itself. It needs `IONetworkStack` to exist, too. The driver waits for the
@@ -900,6 +901,24 @@ when phase 5 starts.
      copied into it when they are swapped in; there is no page flipping, and
      frames are timed by a 60 Hz timer, not the screen's own signal.
    - Not supported: turned layers, video formats (planes) on the display.
+   - **Apps in landscape.** iOS draws them on their side, for a screen that
+     its owner turns. It also tells the touch panel's driver how the app in
+     front is turned, with the property `GraphicsOrientation`: 1 upright, 2
+     upside down, 3 with the top at the left edge, 4 at the right one. Our
+     touch panel hands that to `AppleM2CLCD`, which turns the picture on its
+     way to the framebuffer and asks the firmware for a framebuffer 320 rows
+     high instead of 480, so that it fills the HDMI screen. This is for all
+     apps, whatever they draw with. A PC can ask for a fixed turn (`r`, in
+     `console_input.h`: the button "Turn" of `--touch`, or "turn 90" in
+     `--input`), and so can the boot argument `turn=`: 0 to 3 quarters
+     clockwise, or 4, the default, as the app is. The PC gets the picture as
+     iOS draws it, and how to turn it; the file of `--screen` stays as drawn,
+     as positions for `--input` are in it. `make test-syscalls` compares every
+     pixel of the screen for each turn.
+     On a Pi Zero a turned picture takes about 5 ms instead of 3: Minecraft's
+     menu has 27.2 pictures a second with turning and 28.7 without. (Apps
+     number the two sides the other way round from `GraphicsOrientation`:
+     `UIInterfaceOrientation` 3 arrives as 4.)
    - All mailbox calls go through `pexpert/arm/pe_mbox.c`.
    - **Input** (`iokit/Drivers/hid/drvPiConsoleHID`). Touches and buttons
      come from a PC over the console: `tools/piload --touch` or `--input`
