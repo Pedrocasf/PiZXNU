@@ -12,7 +12,8 @@ image (build\kernel.img). The port defaults to the Pi's USB serial device
 (USB ID 1209:0001). If a PiZXNU kernel is running, piload asks it to reset
 ("PZXR") and waits for PiBoot's load window. Protocol: boot/piboot/loader.c.
 -Attach sends nothing and joins the kernel that is running. -Touch opens a
-window with the iPod's screen: the mouse is a finger.
+window with the iPod's screen: the mouse is a finger. It turns with apps in
+landscape, or as its button "Turn" says.
 With -Relay the console goes to and from tools/piload.py, which also shares
 the computer's network with the Pi (tools/piload --net).
 The Pi has no clock, so piload tells it the time (UTC) every 10 seconds.
@@ -242,9 +243,29 @@ $sendNext = 0
 $script:touchOut = New-Object System.Collections.Queue
 $script:touchMove = $null
 $script:form = $null
+$script:turn = 0            # quarters clockwise that the picture is shown with
+$script:turnMode = 0        # what the button last asked for, of these:
+$turnModes = @(@("Turn: auto", "4"), @("Turn: off", "0"), @("Turn: right", "1"), @("Turn: left", "3"))
+# The window for an upright picture, or a wide one.
+function Set-Layout {
+    if ($script:turn % 2) { $w = 720; $h = 480 } else { $w = 480; $h = 720 }
+    $script:form.ClientSize = New-Object System.Drawing.Size $w, ($h + 50)
+    $script:screen.Size = New-Object System.Drawing.Size $w, $h
+    $each = [int]($w / $script:buttons.Count)
+    for ($i = 0; $i -lt $script:buttons.Count; $i++) {
+        $script:buttons[$i].SetBounds($i * $each, $h + 4, $each, 42)
+    }
+}
 function Touch-Command($letter, $panel, $e) {
-    $x = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $e.X / $panel.ClientSize.Width)))
-    $y = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $e.Y / $panel.ClientSize.Height)))
+    $u = $e.X / $panel.ClientSize.Width; $v = $e.Y / $panel.ClientSize.Height
+    # iOS's own screen always stands upright.
+    switch ($script:turn) {
+        1 { $u, $v = $v, (1 - $u) }
+        2 { $u, $v = (1 - $u), (1 - $v) }
+        3 { $u, $v = (1 - $v), $u }
+    }
+    $x = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $u)))
+    $y = [Math]::Max(0, [Math]::Min(65535, [int](65536 * $v)))
     return ("{0}{1}{2:x4}{3:x4}" -f [char]0x10, $letter, $x, $y)
 }
 # The keyboard: what is typed in the window, as the keys of the US keyboard that
@@ -302,12 +323,10 @@ if ($Touch) {
         $e.Handled = $true })
     $script:form.FormBorderStyle = "FixedSingle"
     $script:form.MaximizeBox = $false
-    $script:form.ClientSize = New-Object System.Drawing.Size 480, 770
     # The kernel sends its picture while it is asked for it every 2 seconds.
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition `
         ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'pi_screen.cs')))
     $panel = $script:screen = New-Object PiScreen
-    $panel.Size = New-Object System.Drawing.Size 480, 720
     $panel.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 36)
     $panel.Cursor = [System.Windows.Forms.Cursors]::Hand
     $panel.Add_MouseDown({ param($s, $e)
@@ -317,18 +336,26 @@ if ($Touch) {
     $panel.Add_MouseUp({ param($s, $e)
         if ($e.Button -eq "Left") { $script:touchMove = $null; $script:touchOut.Enqueue((Touch-Command 'u' $s $e)) } })
     $script:form.Controls.Add($panel)
-    $left = 0
-    foreach ($b in @(@("Home", "0040"), @("Power", "0030"), @("Volume -", "00ea"), @("Volume +", "00e9"))) {
+    $script:buttons = @()
+    foreach ($b in @(@("Home", "0040"), @("Power", "0030"), @("Volume -", "00ea"), @("Volume +", "00e9"), @($turnModes[0][0], ""))) {
         $button = New-Object System.Windows.Forms.Button
         $button.Text = $b[0]; $button.Tag = $b[1]
-        $button.SetBounds($left, 724, 120, 42); $left += 120
-        $button.Add_MouseDown({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "1") })
-        $button.Add_MouseUp({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "0") })
+        if ($b[1]) {
+            $button.Add_MouseDown({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "1") })
+            $button.Add_MouseUp({ param($s, $e) $script:touchOut.Enqueue([char]0x10 + "k" + $s.Tag + "0") })
+        } else {
+            $button.Add_Click({ param($s, $e)
+                $script:turnMode = ($script:turnMode + 1) % $turnModes.Count
+                $s.Text = $turnModes[$script:turnMode][0]
+                $script:touchOut.Enqueue([char]0x10 + "r" + $turnModes[$script:turnMode][1]) })
+        }
         # Or the window would keep the arrows, Tab and Enter to itself.
         $button.TabStop = $false
         $button.Add_PreviewKeyDown({ param($s, $e) $e.IsInputKey = $true })
         $script:form.Controls.Add($button)
+        $script:buttons += $button
     }
+    Set-Layout
     $script:form.Show()
     Note "touch window open, type there too; closing it quits"
 }
@@ -407,6 +434,11 @@ try {
                     $script:sp.Write([char]0x10 + $(if ($script:screen.NeedAll) { "s00000002" } else { "s00000001" }))
                     $script:screen.NeedAll = $false
                     $script:screenNext = (Get-Date).AddSeconds(2)
+                }
+                if ($script:screen.Turn -ne $script:turn) {
+                    $script:turn = $script:screen.Turn
+                    $script:touchMove = $null
+                    Set-Layout
                 }
                 while ($script:touchOut.Count) { $script:sp.Write($script:touchOut.Dequeue()) }
                 if ($script:touchMove) { $script:sp.Write($script:touchMove); $script:touchMove = $null }

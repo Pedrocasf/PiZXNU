@@ -22,14 +22,15 @@ def command(wanted):
 class Screen:
     def __init__(self):
         self.pixels = bytearray(WIDTH * HEIGHT * 2)     # 5, 6 and 5 bits
-        self.changed = False
+        self.changed, self.turn = False, 0
         self.parts = self.bytes = self.bad = 0
 
     def feed(self, part):
         """Take one part; false if it is damaged."""
         try:
             count = struct.unpack_from("<H", part)[0]
-            more, count = count & 0x8000, count & 0x7FFF
+            turn = count >> 12 & 3
+            more, count = count & 0x8000, count & 0x0FFF
             tiles = struct.unpack_from("<%dH" % count, part, 2)
             unpacker = zlib.decompressobj(-15)
             data = unpacker.decompress(part[2 + 2 * count:], count * TILE_BYTES + 1)
@@ -45,6 +46,7 @@ class Screen:
                 self.pixels[to:to + TILE * 2] = data[at:at + TILE * 2]
                 to += WIDTH * 2
                 at += TILE * 2
+        self.turn = turn                # quarters clockwise; the PNG is as iOS draws
         self.parts += 1
         self.bytes += len(part)
         self.changed = not more         # only whole pictures are shown

@@ -1,5 +1,5 @@
 /*
- * PiZXNU: touches, buttons and the time, sent by a PC over the console.
+ * PiZXNU: touches, buttons, the time and the screen's turn, sent by a PC over the console.
  *
  * A command is PE_ARM_INPUT_ESCAPE, a letter and hexadecimal digits:
  *   t XXXX YYYY	the finger is on the screen, there
@@ -8,6 +8,8 @@
  *   h UUUU D		the same for a key of a keyboard (HID keyboard usage);
  *			h 0000 0 unplugs the keyboard
  *   c SSSSSSSS		it is S seconds since 1970, UTC
+ *   r T		turn the screen T quarters clockwise, 0 to 3, or (4)
+ *			as the app in front is, which it does by itself
  * without the spaces. X and Y run from 0 to ffff over the screen. A command
  * fits the UART's 16-byte FIFO. pexpert/arm/console_net.h has two more, for
  * the network, and pexpert/arm/console_screen.h one for the picture.
@@ -25,11 +27,12 @@
 #define PE_ARM_INPUT_KEY	2
 #define PE_ARM_INPUT_CLOCK	3
 #define PE_ARM_INPUT_KEYBOARD	4
+#define PE_ARM_INPUT_TURN	5
 
 typedef struct pe_arm_input {
 	uint8_t		kind;
 	uint8_t		down;
-	uint16_t	usage;		/* of a button or key */
+	uint16_t	usage;		/* of a button or key; or the turn */
 	uint32_t	x, y;		/* of a touch: 16.16 fixed point, 0 to 1 */
 	uint32_t	seconds;	/* of the clock */
 } pe_arm_input_t;

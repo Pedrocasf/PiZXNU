@@ -11,6 +11,8 @@ Prints SECONDS=HEX,... : what to send over the console, and when. Actions:
     type TEXT                       type it on a keyboard (no ";" in it)
     key NAME                        enter, escape, backspace, tab, delete,
                                     left, right, up, down; "cmd-a" and the like
+    turn HOW                        the screen: auto (as the app is), 0, 90,
+                                    180 or 270 degrees clockwise
     unplug                          the keyboard; iOS shows its own again
 Points are in iOS's screen pixels: 320 across, 480 down, from the top left.
 The commands are described in xnu/pexpert/pexpert/arm/console_input.h.
@@ -20,6 +22,7 @@ import unicodedata
 
 WIDTH, HEIGHT = 320, 480
 BUTTONS = {"home": 0x40, "power": 0x30, "volup": 0xE9, "voldown": 0xEA}
+TURNS = ("0", "90", "180", "270", "auto")
 PRESS = 0.1         # seconds between down and up
 STEP = 0.025        # and between two points of a slide
 
@@ -81,6 +84,9 @@ def expand(script):
             name, *args = action.split()
             if name == "unplug" and not args:
                 out.append((t, b"\x10h00000"))
+                continue
+            if name == "turn":
+                out.append((t, b"\x10r%d" % TURNS.index(args[0])))
                 continue
             if name == "key":
                 modifier, _, letter = args[0].rpartition("-")

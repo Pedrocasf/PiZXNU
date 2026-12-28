@@ -15,12 +15,68 @@ rm -f "$log" "$raw"
     -display none -monitor "unix:$tmp/monitor,server=on,wait=off" 2>/dev/null &
 qemu=$!
 input=
+# The test leaves a pattern on the display. Is it on the screen, and turned as a
+# PC asks? On its side it gets another framebuffer. The kernel must be running.
+check_screen() {
+    python3 - "$tmp" "$root/build/screen-0.ppm" <<'EOF'
+import os, socket, sys, time
+tmp, out = sys.argv[1:]
+console, monitor = socket.socket(socket.AF_UNIX), socket.socket(socket.AF_UNIX)
+console.connect(tmp + "/serial")
+monitor.connect(tmp + "/monitor")
+monitor.settimeout(5)
+def prompt():
+    got = b""
+    while not got.endswith(b"(qemu) "):
+        got += monitor.recv(4096)
+prompt()
+colours = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1))
+def pattern(x, y):
+    edge = x < 2 or x > 317 or y < 2 or y > 477
+    return (255,) * 3 if edge else tuple(c * (x * 4 // 5) for c in colours[y // 120])
+def look(turn, pixel):
+    """What is wrong with the screen, or None."""
+    if os.path.exists(out):
+        os.unlink(out)
+    monitor.sendall(f"screendump {out}\n".encode())
+    prompt()
+    kind, size, _, data = open(out, "rb").read().split(b"\n", 3)
+    width, height = map(int, size.split())
+    across, down = (480, 320) if turn in (1, 3) else (320, 480)
+    left, top = (width - across) // 2, (height - down) // 2
+    if kind != b"P6" or left < 0 or top < 0 or min(left, top) > 1:
+        return f"the screen has {width}x{height}"
+    bad = 0
+    for y in range(down):
+        for x in range(across):
+            at = ((top + y) * width + left + x) * 3
+            bad += tuple(data[at:at + 3]) != pattern(*pixel(x, y))
+    return f"{bad} wrong pixels" if bad else None
+# Each turn, in quarters clockwise, and which pixel is then at x, y.
+for turn, name, pixel in ((0, "", lambda x, y: (x, y)),
+                          (1, ", turned right", lambda x, y: (y, 479 - x)),
+                          (3, ", turned left", lambda x, y: (319 - y, x)),
+                          (2, ", upside down", lambda x, y: (319 - x, 479 - y)),
+                          (4, ", upright again", lambda x, y: (x, y))):
+    if name:
+        console.sendall(b"\x10r%d" % turn)
+    for _ in range(5):
+        time.sleep(0.2)
+        wrong = look(turn, pixel)
+        if not wrong:
+            break
+    if wrong:
+        sys.exit(f"FAIL  [syscalls] the display{name}: {wrong}; see {out}")
+    print(f"ok    [syscalls] the display shows the test's picture{name}")
+EOF
+}
 trap 'kill $qemu $input 2>/dev/null || true; rm -rf "${tmp:?}"' EXIT
 for _ in $(seq $((${QEMU_TIMEOUT:-50} * 2))); do
     sleep 0.5
     [ ! -f "$raw" ] || python3 -B "$root/tools/pi_net.py" < "$raw" > "$log"
     if [ -z "${tapped:-}" ] && grep -aq "waiting for a tap" "$log" 2>/dev/null; then
         tapped=1
+        check_screen
         python3 "$root/tools/piload.py" --port "unix:$tmp/serial" --attach \
             --input "0:tap 80 120" --net --net-echo < /dev/null > /dev/null 2>&1 &
         input=$!
@@ -49,22 +105,3 @@ if grep -aqE "IOAudio2Device: played [89][0-9]{4} frames, loudest [78][0-9]{3}, 
 else
     echo "FAIL  [syscalls] the test's notes"; grep -a "Audio" "$log" || true; exit 1
 fi
-# The test leaves a pattern on the display: is it on the screen?
-python3 "$root/tools/qemu-screen.py" "$tmp/monitor" "$root/build" 0
-python3 - "$root/build/screen-0.ppm" <<'EOF'
-import sys
-kind, size, _, data = open(sys.argv[1], "rb").read().split(b"\n", 3)
-width, height = map(int, size.split())
-left, top = (width - 320) // 2, (height - 480) // 2
-colours = ((1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1))
-bad = kind != b"P6" or left < 0 or top < 0
-for y in range(480 if not bad else 0):
-    for x in range(320):
-        edge = x < 2 or x > 317 or y < 2 or y > 477
-        want = (255,) * 3 if edge else tuple(c * (x * 4 // 5) for c in colours[y // 120])
-        at = ((top + y) * width + left + x) * 3
-        bad += tuple(data[at:at + 3]) != want
-if bad:
-    sys.exit(f"FAIL  [syscalls] {int(bad)} wrong pixels in {sys.argv[1]}")
-print("ok    [syscalls] the display shows the test's picture")
-EOF

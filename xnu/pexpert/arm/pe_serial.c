@@ -367,7 +367,8 @@ input_command(struct source *from, int c)
 		return 0;
 	if (from->kind == 1) {
 		from->kind = (c == 't' || c == 'u' || c == 'k' || c == 'h' ||
-		    c == 'c' || c == 'l' || c == 'n' || c == 's') ?
+		    c == 'c' || c == 'l' || c == 'n' || c == 's' ||
+		    c == 'r') ?
 		    (uint8_t)c : 0;
 		from->digits = 0;
 		from->value = 0;
@@ -383,7 +384,8 @@ input_command(struct source *from, int c)
 		return 0;
 	}
 	from->value = from->value << 4 | (uint32_t)c;
-	if (++from->digits < (from->kind == 'k' || from->kind == 'h' ? 5 : 8))
+	if (++from->digits < (from->kind == 'k' || from->kind == 'h' ? 5 :
+	    from->kind == 'r' ? 1 : 8))
 		return 1;
 	in.x = in.y = in.seconds = in.usage = in.down = 0;
 	if (from->kind == 'l') {
@@ -399,6 +401,9 @@ input_command(struct source *from, int c)
 		    PE_ARM_INPUT_KEYBOARD;
 		in.down = (from->value & 0xf) != 0;
 		in.usage = (uint16_t)(from->value >> 4);
+	} else if (from->kind == 'r') {
+		in.kind = PE_ARM_INPUT_TURN;
+		in.usage = (uint16_t)from->value;
 	} else if (from->kind == 'c') {
 		in.kind = PE_ARM_INPUT_CLOCK;
 		in.seconds = from->value;
