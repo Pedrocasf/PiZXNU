@@ -1037,6 +1037,11 @@ when phase 5 starts.
      - Programs draw into memory of Mesa's. `presentRenderbuffer:` has the 3D
        unit copy that into the layer's next surface, upside down, since
        OpenGL's first row is the lowest.
+     - The layer's surfaces always have 32 bits a pixel. For a program that
+       asks for `kEAGLColorFormatRGB565`, iOS would also take 16-bit ones
+       ('L565'), but a Pi Zero then showed the layer as if empty, though the
+       surfaces had the right picture. Such a program still draws in 16 bits;
+       the 3D unit converts in its copy.
      - Layers ask for surfaces with the memory region "PurpleGfxMem". Our
        kernel takes those from the 3D unit's memory, so that the unit can
        draw into them (`V3D_CALL_OPEN_SURFACE`). They are cached, because the

@@ -55,7 +55,6 @@ struct window {
 	void		(*collect)(struct window *w);
 };
 #define FORMAT_BGRA	0x42475241u		/* 'BGRA' */
-#define FORMAT_L565	0x4c353635u		/* 'L565' */
 
 /*
  * libGFXShared wants a renderer, which it loads itself: see renderer.c. These
@@ -405,9 +404,9 @@ close_views(struct engine *e, const struct gl_renderbuffer *buffer,
 
 /* The surface as something that the 3D unit can draw into. */
 static struct pipe_resource *
-open_picture(struct pipe_screen *screen, struct view *v,
-    enum pipe_format format)
+open_picture(struct pipe_screen *screen, struct view *v)
 {
+	const enum pipe_format format = PIPE_FORMAT_B8G8R8A8_UNORM;
 	uint32_t id = IOSurfaceGetID(v->surface);
 	struct pipe_resource like = { 0 };
 	struct winsys_handle handle = { 0 };
@@ -449,8 +448,7 @@ draw_picture(struct engine *e, struct view *v)
 
 	if (from->texture == NULL)
 		return false;
-	to = open_picture(screen, v, v->buffer->InternalFormat == GL_RGB565 ?
-	    PIPE_FORMAT_B5G6R5_UNORM : PIPE_FORMAT_B8G8R8A8_UNORM);
+	to = open_picture(screen, v);
 	if (to == NULL)
 		return false;
 	FLUSH_VERTICES(e->mesa, 0);
@@ -627,8 +625,12 @@ gliBindViewES(struct engine *e, struct window *window, uint32_t keep,
 	v = calloc(1, sizeof(*v));
 	if (v == NULL)
 		return 0;
-	if (!window->attach(window, format == GL_RGB565 ? FORMAT_L565 :
-	    FORMAT_BGRA, NULL)) {
+	/*
+	 * Also for a program that draws in 16 bits (GL_RGB565): iOS takes
+	 * surfaces of 'L565' and then doesn't show them, so the layer stays
+	 * as if empty. draw_picture() converts.
+	 */
+	if (!window->attach(window, FORMAT_BGRA, NULL)) {
 		SAY("the layer is in use or has no size");
 		free(v);
 		return 0;
