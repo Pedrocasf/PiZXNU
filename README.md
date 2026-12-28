@@ -48,6 +48,7 @@ To build all of it and put it on a microSD card, with iOS from your own copy
 ```sh
 tools/install-sd                # erases the card, after asking
 tools/install-sd --update       # only a new kernel: apps and data stay
+tools/install-sd --grow         # an older card: give apps and data all its room
 ```
 
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The

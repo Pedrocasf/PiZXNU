@@ -5,31 +5,32 @@
 #   tools/install-sd                all of a card: ERASES it, and asks first
 #   tools/install-sd --update       only the kernel of such a card: the apps
 #                                   and all other data stay as they are
+#   tools/install-sd --grow         give the apps and data of a card made before
+#                                   all the room it has; nothing is erased
 #   tools/install-sd --build-only   write no card, only build the image
 #
 #   --system FILE   the decrypted iOS 4.2.1 system (default: ios-files/img/5.hfsx)
-#   --data-mb N     room for apps and data, at most 128 (the default)
 #   --disk N        the card's disk number, if there is more than one
 #
 # It writes cards under Windows/WSL, where Windows asks for permission before
-# a card is erased. Elsewhere, write the image it makes with a program such as
-# Raspberry Pi Imager. What it builds has Apple's files in it, so it stays in
-# ios-files/, which Git ignores.
+# a whole card is written. Elsewhere, write the image it makes with a program
+# such as Raspberry Pi Imager; apps and data then have only 128 MB. The image
+# has Apple's files in it, so it stays in ios-files/, which Git ignores.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 main="$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")"
 fail() { echo "install-sd: $*" >&2; exit 1; }
 
-mode=install system="" data=128 disk=-1
+mode=install system="" disk=-1
 while [ $# -gt 0 ]; do
     case "$1" in
-        --system|--data-mb|--disk) [ $# -gt 1 ] || fail "$1 needs a value" ;;
+        --system|--disk) [ $# -gt 1 ] || fail "$1 needs a value" ;;
     esac
     case "$1" in
         --update) mode=update ;;
+        --grow) mode=grow ;;
         --build-only) mode=build ;;
         --system) system="$2"; shift ;;
-        --data-mb) data="$2"; shift ;;
         --disk) disk="$2"; shift ;;
         -h|--help) sed -n '2,18s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) fail "what is $1? See --help" ;;
@@ -37,11 +38,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 [[ "$disk" =~ ^(-1|[0-9]+)$ ]] || fail "--disk needs a number"
-[[ "$data" =~ ^[0-9]+$ ]] && [ "$data" -ge 16 ] && [ "$data" -le 128 ] ||
-    fail "--data-mb must be from 16 to 128"
 
 # Before the build, which can take long: is all there?
-if [ $mode != update ]; then
+if [ $mode = install ] || [ $mode = build ]; then
     if [ -z "$system" ]; then
         for system in "$root/ios-files/img/5.hfsx" "$main/ios-files/img/5.hfsx"; do
             [ ! -f "$system" ] || break
@@ -55,8 +54,17 @@ fi
 ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
 windows=0
 if grep -qi microsoft /proc/version 2>/dev/null && [ -x "$ps" ]; then windows=1; fi
+[ $mode != grow ] || [ $windows = 1 ] || fail "--grow needs Windows/WSL"
 [ $mode != update ] || [ $windows = 1 ] ||
     fail "--update needs Windows/WSL. Here, copy build/sdcard-ios/kernel.img to the card's first partition"
+
+run() { "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$root/tools/install-sd.ps1")" "$@" -Disk "$disk"; }
+mkdir -p "$main/ios-files"
+if [ $mode = grow ]; then
+    copy="$main/ios-files/card-data-$(date +%Y%m%d-%H%M%S).img"
+    run -Grow "$(wslpath -w "$main/ios-files")\\$(basename "$copy")"
+    exit
+fi
 
 log="$root/build/install-sd.log"
 mkdir -p "$root/build"
@@ -71,16 +79,14 @@ fi
 step "Building the kernel and OpenGL ES ..." make -C "$root" sdcard-ios
 kernel="$root/build/sdcard-ios/kernel.img"
 
-run() { "$ps" -NoProfile -ExecutionPolicy Bypass -File "$(wslpath -w "$root/tools/install-sd.ps1")" "$@" -Disk "$disk"; }
 if [ $mode = update ]; then
     run -Update "$(wslpath -w "$kernel")"
     exit
 fi
 
-mkdir -p "$main/ios-files"
 image="$main/ios-files/install-sd.img"
-step "Making the card's image ..." python3 "$root/tools/make-ios-sd.py" --system "$system" \
-    --data-mb "$data" --boot "$root/build/sdcard-ios" -o "$image.new"
+step "Making the card's image ..." python3 -B "$root/tools/make-ios-sd.py" --system "$system" \
+    --data-mb 128 --boot "$root/build/sdcard-ios" -o "$image.new"
 mv "$image.new" "$image"
 if [ $mode = build ] || [ $windows = 0 ]; then
     echo "The image is $image"
