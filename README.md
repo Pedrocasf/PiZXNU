@@ -42,6 +42,14 @@ and an HFS+ partition, boots with no `rd=`, and checks that the driver finds
 primary MBR partitions (`disk0s1`–`disk0s4`); GPT and extended/logical
 partitions are not supported yet.
 
+To build all of it and put it on a microSD card, with iOS from your own copy
+(a decrypted system image in `ios-files/img/5.hfsx`):
+
+```sh
+tools/install-sd                # erases the card, after asking
+tools/install-sd --update       # only a new kernel: apps and data stay
+```
+
 For real hardware, see [docs/REAL_HARDWARE.md](docs/REAL_HARDWARE.md). The
 console is available over the Pi Zero's "USB" port (it shows up as a serial
 port on your computer) and on the GPIO serial pins.
