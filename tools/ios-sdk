@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Makes build/ios-sdk: what it takes to build programs for iOS 4.2.1 (armv6).
+
+ - stand-ins for its libraries: the names in them, and nothing else, so that
+   ld can link. The names come from user/gles/include/pzlibc.h and from the
+   lists here; at run time iOS's own libraries are used.
+ - cc and c++: clang with the right options.
+ - crt0.o and libpzrt.a, from user/gles."""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, "build", "ios-sdk")
+BIN = os.path.join(ROOT, "tools", "prefix", "bin", "arm-apple-darwin10-")
+GLES = os.path.join(ROOT, "user", "gles")
+
+SYSTEM = """dyld_stub_binder _memset_pattern4 _memset_pattern8
+_memset_pattern16 ___cxa_atexit ___memcpy_chk ___memset_chk
+___sprintf_chk ___bzero _mach_task_self_ _task_info _mach_host_self
+_dladdr _opendir _readdir _closedir _sync _fsync _statfs _mach_port_deallocate _mach_error_string""".split()
+SYNC = ["___sync_%s_4" % n for n in
+        """add_and_fetch and_and_fetch bool_compare_and_swap fetch_and_add
+        fetch_and_and fetch_and_or fetch_and_sub fetch_and_xor lock_release
+        lock_test_and_set or_and_fetch sub_and_fetch val_compare_and_swap
+        xor_and_fetch""".split()]
+GCC = ["___" + n for n in
+       """adddf3 addsf3 ashldi3 ashrdi3 cmpdi2 divdf3 divdi3 divsf3 divsi3
+       eqdf2 eqsf2 extendsfdf2 fixdfdi fixdfsi fixsfdi fixsfsi fixunsdfdi
+       fixunsdfsi fixunssfdi fixunssfsi floatdidf floatdisf floatsidf
+       floatsisf floatundidf floatundisf floatunsidf floatunsisf gedf2 gesf2
+       gtdf2 gtsf2 ledf2 lesf2 lshrdi3 ltdf2 ltsf2 moddi3 modsi3 muldf3
+       muldi3 mulsf3 nedf2 nesf2 subdf3 subsf3 truncdfsf2 ucmpdi2 udivdi3
+       udivmoddi4 udivsi3 umoddi3 umodsi3 unorddf2 unordsf2""".split()]
+IOKIT = """IOServiceMatching IOServiceGetMatchingService IOServiceOpen
+IOServiceClose IOObjectRelease IOConnectCallMethod IOConnectMapMemory
+IOConnectUnmapMemory kIOMasterPortDefault""".split()
+IOSURFACE = """IOSurfaceGetID IOSurfaceGetWidth IOSurfaceGetHeight
+IOSurfaceGetBytesPerRow IOSurfaceCreate IOSurfaceGetBaseAddress
+IOSurfaceLock IOSurfaceUnlock""".split()
+GFX = "gfxInitializeLibrary gfxPluginConnectAll".split()
+OBJC = """objc_getClass sel_registerName objc_msgSend objc_allocateClassPair
+objc_registerClassPair class_addMethod object_getClass""".split()
+COREFOUNDATION = """CFStringCreateWithCString CFNumberCreate
+CFDictionaryCreateMutable CFDictionarySetValue kCFTypeDictionaryKeyCallBacks
+kCFTypeDictionaryValueCallBacks kCFBooleanFalse""".split()
+UIKIT = ["UIApplicationMain"]
+
+
+def run(*args, **kw):
+    subprocess.run(args, check=True, **kw)
+
+
+def header_names():
+    """The functions and variables that pzlibc.h declares."""
+    ast = subprocess.run(
+        ["clang", "-target", "arm-apple-darwin10", "-arch", "armv6",
+         "-nostdinc", "-I" + GLES + "/include", "-isystem", clang_include(),
+         "-fsyntax-only", "-Xclang", "-ast-dump", "-x", "c",
+         GLES + "/include/pzlibc.h"],
+        check=True, capture_output=True, text=True).stdout
+    names = re.findall(r"^[|`]-(?:Function|Var)Decl .*? (\w+) '", ast, re.M)
+    ours = {"clock_gettime", "strnlen", "strndup"}
+    return sorted({"_" + n for n in names} - {"_" + n for n in ours})
+
+
+def clang_include():
+    return subprocess.run(["clang", "-print-resource-dir"], check=True,
+                          capture_output=True,
+                          text=True).stdout.strip() + "/include"
+
+
+def stand_in(name, path, symbols):
+    source = os.path.join(OUT, name + ".s")
+    with open(source, "w") as f:
+        f.write("\t.text\n\t.align 2\n")
+        for s in symbols:
+            f.write("\t.globl %s\n%s:\n\t.long 0\n" % (s, s))
+    run("clang", "-target", "armv6-apple-ios4.2", "-c", source, "-o", source + ".o")
+    lib = os.path.join(OUT, "lib%s.dylib" % name)
+    # ld wants everything to link with libSystem, except this name: so that is
+    # what it is called at first. The padding leaves room for the real one.
+    run(BIN + "ld", "-arch", "armv6", "-dylib", "-ios_version_min", "4.2.0",
+        "-install_name", "/usr/lib/system/libsystem_kernel.dylib",
+        "-headerpad", "0x100",
+        "-compatibility_version", "1.0", "-current_version", "1.0",
+        "-syslibroot", OUT, "-o", lib, source + ".o")
+    run(BIN + "install_name_tool", "-id", path, lib)
+
+
+COMPILER = """#!/bin/sh
+# Made by tools/ios-sdk.
+link=yes
+for a in "$@"; do
+	case "$a" in -c|-E|-S|-fsyntax-only|--version|-dumpversion|-print-*|-dM) link=no ;; esac
+done
+set -- -target armv6-apple-ios4.2 \\
+    -marm -mcpu=arm1176jzf-s -mfloat-abi=softfp -mfpu=vfpv2 -fno-builtin-sincos \\
+    -fno-builtin-sincosf -fno-stack-protector -U_FORTIFY_SOURCE -nostdinc {more} \\
+    -isystem {gles}/include -isystem {clang}  "$@"
+if [ $link = yes ]; then
+	set -- "$@" -fuse-ld={bin}ld -nostdlib -Wl,-no_uuid
+	case " $* " in
+	*" -dynamiclib "*|*" -bundle "*|*" -shared "*) ;;
+	*) set -- "$@" {out}/crt0.o ;;
+	esac
+	set -- "$@" {out}/libpzrt.a -L{out} -lSystem -lgcc_s.1
+fi
+exec {compiler} -Qunused-arguments "$@"
+"""
+
+
+def main():
+    os.makedirs(OUT, exist_ok=True)
+    for name, compiler, more in (
+            ("cc", "clang", ""),
+            ("c++", "clang++", "-nostdinc++ -isystem %s/include/c++ "
+             "-fno-exceptions -fno-rtti -fno-threadsafe-statics" % GLES)):
+        path = os.path.join(OUT, name)
+        with open(path, "w") as f:
+            f.write(COMPILER.format(gles=GLES, clang=clang_include(), out=OUT,
+                                    bin=BIN, compiler=compiler, more=more))
+        os.chmod(path, 0o755)
+    with open(OUT + "/ranlib", "w") as f:
+        f.write("#!/bin/sh\n# Meson gives an option that this one lacks.\n"
+                "[ \"$1\" != -c ] || shift\nexec %sranlib \"$@\"\n" % BIN)
+    os.chmod(OUT + "/ranlib", 0o755)
+    stand_in("System", "/usr/lib/libSystem.B.dylib",
+             sorted(set(header_names() + SYSTEM + SYNC)))
+    stand_in("gcc_s.1", "/usr/lib/libgcc_s.1.dylib", GCC)
+    stand_in("IOKit", "/System/Library/Frameworks/IOKit.framework/"
+             "Versions/A/IOKit", ["_" + n for n in IOKIT])
+    stand_in("IOSurface", "/System/Library/PrivateFrameworks/"
+             "IOSurface.framework/IOSurface", ["_" + n for n in IOSURFACE])
+    stand_in("GFXShared", "/System/Library/Frameworks/OpenGLES.framework/"
+             "libGFXShared.dylib", ["_" + n for n in GFX])
+    frameworks = "/System/Library/Frameworks/%s.framework/%s"
+    stand_in("objc", "/usr/lib/libobjc.A.dylib", ["_" + n for n in OBJC])
+    stand_in("CoreFoundation", frameworks % (("CoreFoundation",) * 2),
+             ["_" + n for n in COREFOUNDATION])
+    stand_in("UIKit", frameworks % (("UIKit",) * 2),
+             ["_" + n for n in UIKIT])
+    # Loaded for its classes alone.
+    stand_in("Foundation", frameworks % (("Foundation",) * 2),
+             ["_NSClassFromString"])
+    with open(GLES + "/engine/functions.txt") as f:
+        stand_in("OpenGLES", frameworks % (("OpenGLES",) * 2),
+                 ["_" + line.split()[1] for line in f if line[0] != "#"])
+    run(OUT + "/cc", "-c", GLES + "/crt0.s", "-o", OUT + "/crt0.o")
+    run(OUT + "/c++", "-O2", "-Wall", "-c", GLES + "/pzrt.cpp", "-o",
+        OUT + "/pzrt.o")
+    run(OUT + "/cc", "-O2", "-Wall", "-c", GLES + "/pzatomic.c", "-o",
+        OUT + "/pzatomic.o")
+    archive = OUT + "/libpzrt.a"
+    if os.path.exists(archive):
+        os.unlink(archive)
+    run(BIN + "ar", "rcs", archive, OUT + "/pzrt.o",
+        OUT + "/pzatomic.o")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as exc:
+        sys.exit("ios-sdk: %s" % exc)

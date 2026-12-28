@@ -656,9 +656,9 @@ when phase 5 starts.
      launchd failure, and a temporary read/write-readback self-test passed
      for SDSC and SDHC.
    - Limitations: primary MBR partitions only (`disk0s1`–`disk0s4`); GPT and
-     extended/logical partitions are not supported. The bus is 1-bit, I/O is
-     PIO rather than DMA, there is no card-detect interrupt or removal
-     handling. A microSD card has no write-protect switch, so the driver
+     extended/logical partitions are not supported. (One data line and PIO only
+     then; see the later note on DMA.) There is no card-detect interrupt or
+     removal handling. A microSD card has no write-protect switch, so the driver
      always treats it as writable. The
      BCM2835's separate SDHOST controller is still unused. On a real Pi,
      `make sdcard-full` still boots the HFS+ ramdisk until userland exists;
@@ -729,7 +729,8 @@ when phase 5 starts.
      read-only dictionary and crashes. The platform expert publishes one with
      all sleep timers off.
    - With `systrace`, crashes and `kill()` also log the user call chain
-     ("SC! ... stack"), and "SX" lines tell how each process ended.
+     ("SC! ... stack"), and "SX" lines tell how each process ended
+     and how long it ran. With `systrace_name=nothing` only these come.
      `IOS_SD_WRITE=1` keeps what iOS writes, such as its crash reports; use it
      on a copy of the image.
    - SpringBoard shows its lock screen about 65 s after the start in QEMU.
@@ -763,6 +764,71 @@ when phase 5 starts.
      `PiConsoleHID` sets the calendar if it is 2 seconds off or more. Without
      a PC, mounting an HFS+ volume moves the calendar up to the volume's last
      change (`clock_raise_calendar()`), so time goes on from the last use.
+   - iOS names its time zone with the link /var/db/timezone/localtime. Without
+     it, a program that asks for the zone compares some 600 files, at each
+     start. Minecraft PE then took more than the 20 s that iOS gives an app to
+     start when nothing was in the file cache, such as after leaving a world,
+     and was killed. `tools/make-ios-sd.py` now makes the link, for the PC's
+     zone or `--time-zone`; on an older card, setting the zone in Settings >
+     General > Date & Time makes it. iOS's rules are from 2010: Brazil still
+     has summer time in them, so use America/Recife there, for one.
+   - Boot argument `profile=1` prints where the processor is, 100 times a
+     second, to the USB console. `tools/profile.py` adds up a log of it by
+     process, function or thread, or over time (`--timeline 5`).
+   - What it showed of Minecraft PE making a world, on a Pi Zero (three
+     minutes: 166 s of making, 14 s of saving). The processor is never idle;
+     the card matters only for the saving.
+     - The processor ran at 700 MHz: the firmware leaves it to the system to
+       ask for the Zero's 1000 MHz, and nothing did. `BCM2835PlatformExpert`
+       now does, with the firmware's "turbo" tag (0x38009), at each start.
+       With that, making took 85 s and saving 10 to 14 s. In eight
+       minutes at full load the chip got to 48 degrees. The core and 3D
+       clocks stay at 250 MHz. The boot argument
+       `turbo=0` leaves 700 MHz; `clocks=5` logs clocks, temperature and the
+       firmware's note of low voltage and throttling every 5 s.
+     - SpringBoard took 37% (26% at 1000 MHz), by putting the game's
+       picture on the screen in software. The picture lies on its side, so
+       CoreAnimation's `image_sampler` reads down its columns, and waited
+       for memory at nearly each pixel, for two reasons:
+       - Rows of 1920 bytes use only a quarter of the cache's sets on the
+         way down. `IOCoreSurface::spread_rows` makes the rows of such
+         surfaces an odd number of cache lines long (1952 bytes).
+       - A column goes through 160 pages of 4 KB, and the ARM1176 remembers
+         64. `pmap.c` now joins 16 entries that fit into one large page of
+         64 KB, for memory from `arm_contiguous_memory()`, and splits it
+         before changing a part. Boot argument `largepages=0` turns that
+         off, `largepages=2` allows it for all memory. `make test-threads`
+         tests it (`thread_test.c`), on a Pi with `threadtest=1`.
+     - The kernel's `memcpy` and `memset` now move whole cache lines, and
+       the screen's rows are copied once instead of twice.
+     - With all that, one view in the game went from 14.4 to about 18 pictures
+       a second (16.7 without the longer rows), and SpringBoard's part from 36
+       to 23%. The rest is the game's.
+     - The game's own thread for it takes about half. It is Thumb code, which
+       has no VFP instructions on ARMv6, so each sum of floats is a call.
+   - Stopping a 3D job that never ends means a reset of the unit
+     (`BCM2835V3D::restart`). Two things about it hung a Pi now and then:
+     - The unit's clock must stand still while the reset begins and ends.
+       With it running, 11 of 131 restarts left the unit unable to finish the
+       next job; with it stopped, none of 128.
+     - Cut off from the bus, the unit can still raise its interrupt, but all
+       its registers read as 0xdeadbeef, so the handler can't stop it. The
+       interrupt is off at the ARM's controller meanwhile.
+   - `BCM2835SDHCI` used to wait for the card with the processor busy, over
+     one data line. Now DMA channel 4 moves the data over four lines, and the
+     driver sleeps until the controller's interrupt (GPU interrupt 62) says
+     that all is done, a card's own work after a write included.
+     - On an 8 GB card 64 reads of 64 KB went from 1.37 s, all of it with the
+       processor busy, to 0.37 s and 0.01 s of processor. 256 reads of 4 KB
+       went from 0.40 to 0.15 s. More would need the card's high-speed mode.
+     - Saving a new world in Minecraft PE takes about 6 s instead of 10 to
+       14, and the driver no longer shows up in a profile.
+     - A transfer that fails by DMA is repeated by PIO, and after five of
+       them the driver keeps to PIO. Boot arguments: `sddma=0` for PIO only,
+       `sdbus=1` for one line.
+     - `sdtest=1` compares DMA and PIO over parts of the card and measures
+       both. `sdtest=2` also writes, behind the last partition, and puts back
+       what was there; `make test-sd-mbr` does that in QEMU.
    - The battery is `PiPowerSource`, an `IOPMPowerSource` that is always full
      and on mains power. The class's own `init()` takes no personality, and
      matching calls the other one; without it no property is published.
@@ -817,7 +883,7 @@ when phase 5 starts.
      answer whose certificate arrives damaged: its bytes above 127 have been
      replaced, as if it were text. Most likely that is why it gives up.
    - Known gaps: some `sysctl` and `proc_info` requests return `ENOTSUP`.
-6. **Drivers.** SDHCI storage is now implemented as a PIO driver with
+6. **Drivers.** SDHCI storage is now implemented as a DMA driver with
    primary MBR partition support; SDHOST, USB (DWC OTG) and a real
    touch panel remain.
    - **Display** (`iokit/Drivers/graphics/drvBCM2835Display`). iOS draws with
@@ -854,6 +920,161 @@ when phase 5 starts.
      character there; accents are Option and a letter.
    - A real iPod's touch panel driver sends raw frames that Apple's
      MultitouchHID plug-in turns into such events. We leave that out.
+   - **3D** (`iokit/Drivers/graphics/drvBCM2835V3D`), begun 2026-12-26. The
+     goal is OpenGL ES 2.0 for iOS on the Pi's own 3D unit. The driver
+     turns the unit on (the firmware's mailbox does it: "enable QPU") and,
+     with the boot argument `v3dtest=1`, draws a triangle in memory, checks
+     it and prints it. On a Pi Zero: 250 MHz, 3 slices of 4 processors, 320x480
+     in 0.23 ms. QEMU has no such unit; there the driver leaves again.
+   - Programs can use the unit since the same day (`v3d_user.h`): they get
+     memory, map it, hand in jobs and wait for them.
+     - The memory comes from 64 MB that the driver takes at the start, since
+       V3D needs it contiguous. (Less if there is less; iOS has that much
+       less.) It costs no kernel address space: `arm_contiguous_memory` uses
+       the kernel's fixed view of all RAM. A second mapping used up
+       `kernel_map` on the Pi, which then had no room for a thread's stack.
+     - Programs always see it uncached. IOKit lets a program's flags replace
+       those of `clientMemoryForType`, so the driver sets it in `doMap`;
+       before that, programs read old pixels from the processor's cache.
+     - Commands and shaders are checked while they are copied to where the
+       program can't change them. That is Linux 5.10's code with some holes
+       closed ("PiZXNU" in `vc4_*.c`). `make test-v3d-checks` tests it on
+       the PC: bad jobs, and 800000 good ones and shaders with random damage.
+     - A job that gets no further for half a second, or needs more than 2 MB
+       for its lists of triangles, is stopped and counted. The unit is then
+       reset with `PM_GRAFX`, after closing its bridges to the bus. Turning it
+       off and on through the firmware did not bring it back.
+     - The firmware gets V3D's interrupt as well, and stopped answering its
+       mailbox at the first job, for good; it then can't slow down a hot
+       chip either. The driver turns that interrupt off in the VideoCore's
+       own controller (`VPU_INT_MASK1`). `clocks=5` shows whether the
+       firmware still answers: 0 MHz means no.
+     - `user/systest.c` tests all of it on a real Pi (`make systest-image`).
+       200 jobs with one triangle on 320x480 take 72 ms, checks included.
+     - For whoever writes shader records: without the clipping bit, V3D takes
+       the coordinate shader's clip coordinates for the place on the screen.
+   - How iOS 4.2.1 finds its OpenGL ES. `OpenGLES.framework` only hands each
+     `gl` function on, through a table in the current context. For the table
+     it knows two kinds of engine:
+     - `GLEngine.bundle/GLEngine` in the framework's folder, which this iPod's
+       iOS does not have, but looks for first. It must export
+       `gliInitializeLibrary` and 18 more functions (`gliChoosePixelFormat`,
+       `gliCreateContextWithShared`, `gliBindViewES`, `gliPresentViewES`
+       ...), and is used if it offers a pixel format with the flag 0x100.
+     - `MBXGLEngine.bundle`, for the iPod's own chip, if there is a service
+       `AppleMBXDevice`. It has OpenGL ES 1.1 only.
+   - The plan: give iOS the missing `GLEngine.bundle`, a program of our own.
+     None of Apple's files has to change. If it is there it serves both
+     versions of OpenGL ES, so it needs 1.1 as well.
+     1. *Kernel* (done): contiguous memory that programs can map, drawing
+        jobs, and waiting for them. V3D has no MMU and could read or
+        overwrite everything, so the kernel checks each command and shader
+        first.
+     2. *Engine* (works in a program of our own): Mesa's OpenGL ES, shader
+        compiler and `vc4` driver (MIT licence), built for ARMv6 iOS, on top
+        of those calls. See below.
+     3. *Bundle* (works in iOS, from a ramdisk): the `gli` functions,
+        filling the context's table with Mesa's functions and presenting
+        pictures as IOSurfaces. See below.
+     4. *On the card* (done): iOS's system volume is full, so the bundle is
+        in `kernel.img` (`make ios-gl-image`), as a ramdisk that `rdover=`
+        puts over the framework's folder at each start. iOS's partitions
+        stay as they are. It takes 9 MB of memory. On a Pi Zero, iOS starts
+        from such a card and runs its apps.
+   - **Mesa for iOS**: `tools/build-mesa.sh` fetches Mesa 20.3.5, applies
+     `user/gles/mesa.patch` and builds it. No Apple SDK is needed:
+     - `user/gles/include` has the C headers and the small part of the C++
+       library that Mesa uses. `tools/ios-sdk` makes libraries to link with
+       that contain only names; at run time iOS's own are used.
+     - `user/gles/drm` and `v3d_drm.c` take the place of Linux's `libdrm`:
+       Mesa's calls to the Linux driver become calls to `BCM2835V3D`.
+     - iOS 4 has no thread-local variables, and aligns 64-bit values to 4
+       bytes only, so atomic operations on them use a lock (`pzatomic.c`).
+     - `user/gles/pzgl.c` makes contexts without a window.
+   - `make gltest-image` makes `build/kernel.gl.img` for `tools/piload`: a
+     ramdisk whose first program (`user/iosrun.c`) mounts iOS from the card,
+     for reading only, and runs `user/gles/gltest.c` with iOS's libraries.
+     It draws with OpenGL ES 2.0 and checks the pixels. QEMU has no V3D; there
+     it ends with "no 3D unit". On a Pi Zero, all 17 checks passed, with:
+
+     | | time | memory in use after it |
+     |---|---|---|
+     | first context | 0.33 s | 3.9 MB |
+     | first shader program compiled and linked | 0.14 s | 9.4 MB |
+     | a second one, with light, texture and fog | 0.045 s | 11.0 MB |
+     | first drawing with a program (vc4 compiles then) | 0.02-0.03 s | 11.4 MB |
+     | 100 pictures of 320x480, all of it textured | 0.13 s | 11.4 MB |
+
+     The program is 8.5 MB. These are single runs, and small shaders.
+   - **The engine** (`user/gles/engine`), built by the same script:
+     - `functions.txt` lists the 297 functions that the framework hands on and
+       their places in the table. `tools/make-gl-table.py` makes a C function
+       for each: it drops the context that iOS passes first and calls Mesa.
+     - The framework does not say when a thread changes its context, so each
+       of these functions compares it with the thread's last one.
+     - iOS makes no context without a renderer for `libGFXShared.dylib`, which
+       looks for `GLRendererFloat*.bundle` in the framework's folder. Ours
+       (`renderer.c`) has the 81 names it wants and does nothing.
+     - Programs draw into memory of Mesa's. `presentRenderbuffer:` has the 3D
+       unit copy that into the layer's next surface, upside down, since
+       OpenGL's first row is the lowest.
+     - Layers ask for surfaces with the memory region "PurpleGfxMem". Our
+       kernel takes those from the 3D unit's memory, so that the unit can
+       draw into them (`V3D_CALL_OPEN_SURFACE`). They are cached, because the
+       window server reads them with the processor; the driver cleans the
+       cache before and after each job that uses one.
+   - `make eagltest-image` runs `user/gles/eagltest.c` like `gltest`, but
+     through iOS's own `EAGLContext`, with a ramdisk's second volume over the
+     framework's folder. On a Pi Zero all 52 checks passed, for OpenGL ES 1.1
+     and 2.0. 100 pictures of 300x200 take 0.21 s.
+   - `make cube-image` makes `build/kernel.cube.img`, which starts all of iOS
+     from the card, with the engine and an app of ours (`user/gles/cube`) in
+     place of YouTube. The boot argument `rdover=/folder,/another` puts the
+     ramdisk's volumes over these folders before launchd starts; the engine
+     and app are not written to the card. On a Pi Zero the app turned a cube
+     in a `CAEAGLLayer` under a label of UIKit's, at 38 pictures a second,
+     and at 24 with the screen shown on the PC.
+   - `make app-image APP=<some.app>` starts iOS from the card with that app, an
+     unpacked and unencrypted one for ARMv6, in place of YouTube. It can have
+     50 MB: the ramdisk, which has the engine too, follows PiBoot's image
+     instead of being in it, which must end below 16 MB. A game from the App Store of 48 MB, which draws
+     without OpenGL ES, started this way and began a new game on a Pi Zero.
+   - `make install-image APP=<some.app>` puts an installer (user/gles/installer)
+     there instead. Opened in iOS, it copies the app to
+     /var/mobile/Applications, compares every file, and puts away iOS's list of
+     apps, which iOS makes again at the next start. The same game then started
+     from the card alone. The installer makes a folder for each app from its
+     bundle identifier, refuses an app that is there already, and leaves 16 MB
+     free. Minecraft PE was installed beside the first game this way.
+   - Launch Services has a list of its own
+     (`/var/mobile/Library/Caches/com.apple.LaunchServices-032.csstore`), and
+     SpringBoard gets an app's icon through it, by its bundle identifier.
+     `lsd` fills it only when it is new; later apps come from `installd`.
+     Both games had white icons without that. The installer now registers all
+     apps in that folder (`registerApplication:` of
+     `LSApplicationWorkspace`), also when its own app is there already, so
+     running it once more mended them after the next start.
+   - The first app of others that draws with the engine is Minecraft PE 0.6.1,
+     with OpenGL ES 1.1: on a Pi Zero its menus, a new world, walking, the fog
+     under water and a saved world work. Making the world took about three
+     minutes; why, and how many pictures a second it draws, isn't measured.
+   - PVRTC textures (`GL_IMG_texture_compression_pvrtc`), which iOS's games
+     commonly use: V3D has only ETC1, so the engine unpacks them
+     (`user/gles/engine/pvrtc.c`) when an app hands them over. Those without
+     alpha become 16 bits a pixel, the others 32, which is 4 to 16 times the
+     memory of the packed ones, out of V3D's 64 MB. 1024 x 1024 pixels take
+     0.18 s (2 bits) to 0.28 s (4 bits) on a Pi Zero. For the weights of the
+     2-bit format's words with gaps, the Khronos specification refers to the
+     table with 0, 4 and 8; PowerVR's own decoder has 0, 3, 5 and 8, as here.
+     `make test-pvrtc` compares sums of 200 random pictures with those of that
+     decoder; `eagltest` draws all four formats. No game that uses them has
+     been tried.
+   - Missing in the engine: Apple's multisampling and fences, and textures
+     over an IOSurface.
+   - The kernel's debugging checks went through the list of free pages twice
+     for each page of a contiguous request. For V3D's 64 MB that took more
+     than 30 s of each start. Requests of over 1 MB are now checked once
+     before and once after.
    iOS's other drivers need
    compatible replacements; that is beyond the kernel.
 7. **Kernelcache.** Prelinked kexts (`__PRELINK_*`) the way iOS boots, so

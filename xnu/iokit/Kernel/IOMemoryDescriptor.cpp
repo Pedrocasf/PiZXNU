@@ -2684,9 +2684,11 @@ static kern_return_t IOMemoryDescriptorMapAlloc(vm_map_t map, void * _ref)
             if (KERN_SUCCESS != err)
                 IOLog("MAP_MEM_ONLY failed %d\n", err);
 
+            // PiZXNU: 64 KB boundaries, so that the pmap can use large pages.
             err = mach_vm_map( map,
                             &ref->mapped,
-                            ref->size, 0 /* mask */, 
+                            ref->size,
+                            (map != kernel_map && ref->size >= 0x10000) ? 0xFFFF : 0 /* mask */,
                             (( ref->options & kIOMapAnywhere ) ? VM_FLAGS_ANYWHERE : VM_FLAGS_FIXED)
                             | VM_MAKE_TAG(VM_MEMORY_IOKIT), 
                             ref->sharedMem, ref->sourceOffset,

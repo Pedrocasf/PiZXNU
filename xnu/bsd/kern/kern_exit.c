@@ -226,9 +226,15 @@ exit1(proc_t p, int rv, int *retval)
 #if defined(__arm__)
 	extern int arm_systrace;
 
-	if (arm_systrace)
-		kprintf("SX %d %s by %d: exit %d signal %d\n", p->p_pid, p->p_comm,
-		    proc_selfpid(), WEXITSTATUS(rv), WTERMSIG(rv));
+	if (arm_systrace) {
+		struct timeval now;
+
+		microtime(&now);
+		timevalsub(&now, &p->p_start);
+		kprintf("SX %d %s by %d: exit %d signal %d after %d.%d s\n",
+		    p->p_pid, p->p_comm, proc_selfpid(), WEXITSTATUS(rv),
+		    WTERMSIG(rv), (int)now.tv_sec, (int)now.tv_usec / 100000);
+	}
 #endif
 
 	/*

@@ -1,0 +1,29 @@
+#pragma once
+#include <pzlibc.h>
+namespace std {
+template <class T> const T &min(const T &a, const T &b) { return b < a ? b : a; }
+template <class T> const T &max(const T &a, const T &b) { return a < b ? b : a; }
+template <class T> void swap(T &a, T &b) { T c = a; a = b; b = c; }
+// Heap sort: no recursion, and never slow.
+template <class T, class Less> void sort(T *first, T *last, Less less)
+{
+	size_t n = last - first, start = n / 2, end = n;
+	while (end > 1) {
+		if (start > 0)
+			start--;
+		else
+			swap(first[--end], first[0]);
+		for (size_t at = start, child; (child = 2 * at + 1) < end; at = child) {
+			if (child + 1 < end && less(first[child], first[child + 1]))
+				child++;
+			if (!less(first[at], first[child]))
+				break;
+			swap(first[at], first[child]);
+		}
+	}
+}
+template <class T> void sort(T *first, T *last)
+{
+	sort(first, last, [](const T &a, const T &b) { return a < b; });
+}
+}

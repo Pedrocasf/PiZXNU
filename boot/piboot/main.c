@@ -26,6 +26,8 @@ int usb_powered;
 
 #define STAGING_BASE	0x08000000u	/* 128 MB: kernels must end below this */
 #define STAGING_MAX	(64u << 20)
+
+extern char __image_end[];	/* piboot.ld */
 #define LOAD_WINDOW_S	3		/* default; "piload=<seconds>" on the command line */
 
 static int strncmp_(const char *a, const char *b, size_t n)
@@ -139,6 +141,23 @@ void piboot_main(uint32_t r0, uint32_t machine, uint32_t atags)
 		ai.initrd_start = (uint32_t)(uintptr_t)ramdisk_blob_start;
 		ai.initrd_size = (uint32_t)(ramdisk_blob_end - ramdisk_blob_start);
 		initrd_source = "embedded image";
+	}
+#endif
+
+#ifdef PIBOOT_APPENDED_RAMDISK
+	/*
+	 * A ramdisk too large for the image follows it: "PZRD", its size, the
+	 * size inverted, 0. It is still where the PiBoot before us received it,
+	 * since start.S moves only the image. For tools/piload, not for cards.
+	 */
+	uint32_t *appended = (uint32_t *)(uintptr_t)(STAGING_BASE +
+	    ((uint32_t)(uintptr_t)__image_end - 0x8000));
+	if (ai.initrd_size == 0 && appended[0] == 0x44525a50 &&
+	    appended[2] == ~appended[1]) {
+		ai.initrd_start = (uint32_t)(uintptr_t)&appended[4];
+		ai.initrd_size = appended[1];
+		initrd_source = "received image";
+		appended[0] = 0;
 	}
 #endif
 

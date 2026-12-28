@@ -102,6 +102,52 @@ IOCoreSurface::read_planes(OSArray *list)
 	return true;
 }
 
+static void
+put_number(OSDictionary *dict, const char *key, uint32_t value)
+{
+	OSNumber *n = OSNumber::withNumber(value, 32);
+	if (n != NULL) {
+		dict->setObject(key, n);
+		n->release();
+	}
+}
+
+/* So the layers of OpenGL ES programs ask for their pictures. */
+bool
+IOCoreSurface::for_drawing(void)
+{
+	OSString *region = OSDynamicCast(OSString,
+	    properties->getObject("IOSurfaceMemoryRegion"));
+
+	return region != NULL && region->isEqualTo("PurpleGfxMem") &&
+	    properties->getObject("IOSurfaceTileMode") != NULL;
+}
+
+/*
+ * The picture of a program that holds the iPod sideways is turned by
+ * CoreAnimation, in software: it reads down the columns. Going down one, each
+ * row must have a cache line of its own until the next seven columns are read
+ * too. The ARM1176's cache has 128 sets of four 32-byte lines, so rows of an
+ * odd number of lines go through all sets. 480 pixels, 60 lines, would use 32
+ * sets, and have nearly every pixel come from memory. (The other half of this
+ * is large pages; see pmap.c.)
+ */
+void
+IOCoreSurface::spread_rows(void)
+{
+	uint32_t row = bytes_per_row | 32;
+
+	if (offset != 0 || (bytes_per_row & 31) != 0 || row > SURFACE_MAX_ROW ||
+	    bytes_per_element == 0 || element_height != 1)
+		return;
+	bytes_per_row = row;
+	if (alloc_size != 0 && alloc_size < height * row)
+		alloc_size = height * row;
+	put_number(properties, "IOSurfaceBytesPerRow", bytes_per_row);
+	if (alloc_size != 0)
+		put_number(properties, "IOSurfaceAllocSize", alloc_size);
+}
+
 bool
 IOCoreSurface::read_geometry(void)
 {
@@ -136,6 +182,8 @@ IOCoreSurface::read_geometry(void)
 			bytes_per_row = (row + 63) & ~63u;
 		if (bytes_per_row < row)
 			return false;
+		if (for_drawing())
+			spread_rows();
 		rows = (height + element_height - 1) / element_height;
 		if (alloc_size == 0) {
 			if (offset > SURFACE_MAX_BYTES)
@@ -175,6 +223,9 @@ IOCoreSurface::allocate(task_t task, mach_vm_address_t address)
 		if (memory == NULL || memory->prepare() != kIOReturnSuccess)
 			return false;
 		prepared = true;
+	} else if (for_drawing() &&
+	    (memory = v3d_surface_memory(alloc_size, &v3d_pixels)) != NULL) {
+		/* zeroed there */
 	} else {
 		IOBufferMemoryDescriptor *b =
 		    IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
@@ -278,6 +329,8 @@ IOCoreSurface::pixels(void)
 	IOBufferMemoryDescriptor *b =
 	    OSDynamicCast(IOBufferMemoryDescriptor, memory);
 
+	if (v3d_pixels != NULL)
+		return v3d_pixels;
 	if (b != NULL)
 		return (uint8_t *)b->getBytesNoCopy();
 	if (kernel_map == NULL) {
@@ -601,16 +654,6 @@ IOCoreSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 	if (object != NULL)
 		object->release();
 	return s != NULL ? give(s, args) : kIOReturnBadArgument;
-}
-
-static void
-put_number(OSDictionary *dict, const char *key, uint32_t value)
-{
-	OSNumber *n = OSNumber::withNumber(value, 32);
-	if (n != NULL) {
-		dict->setObject(key, n);
-		n->release();
-	}
 }
 
 /* A surface over memory the process already has. */

@@ -6,7 +6,10 @@
  * sequence, and exposes the card as a BSD disk (disk0) plus a minimal
  * IOMedia service so IOFindBSDRoot() can select it as the root device.
  *
- * Only PIO transfers are used.  The card is addressed in 512-byte units,
+ * Data goes by DMA over four lines, and whoever waits for it sleeps until the
+ * controller's interrupt.  PIO, with the processor busy, is for buffers that
+ * don't start on a cache line, for a transfer that failed by DMA, and with the
+ * boot argument sddma=0.  sdbus=1 keeps to one data line.  The card is addressed in 512-byte units,
  * which is what the kernel's HFS+ implementation wants.  The driver does
  * not implement a partition scheme yet; a raw HFS+ volume on the card is
  * exposed as the whole disk.
@@ -54,10 +57,47 @@ extern "C" int pe_arm_mbox_call(uint32_t *msg, uint32_t len);
 extern "C" uint32_t pe_arm_now_us(void);
 extern "C" void pe_arm_delay_us(uint32_t us);
 extern "C" int devfs_is_ready(void);
+extern "C" void arm_irq_enable2(uint32_t bits);
+extern "C" void arm_irq_disable2(uint32_t bits);
+extern "C" void pe_arm_set_sd_handler(void (*handler)(void *), void *arg);
+extern "C" void thread_read_times(thread_t thread, time_value_t *user_time,
+    time_value_t *system_time);
 
 /* BCM2835 system timer (USB serial console uses the same microsecond clock). */
 #define SDHCI_IO_VIRT			(0xF0000000u)	/* start.s early I/O window */
 #define SDHCI_EMMC_VIRT			(SDHCI_IO_VIRT + (BCM2835_EMMC_BASE - BCM2835_PERIPH_BASE))
+
+/*
+ * A DMA channel of those that the firmware leaves to us (HDMIAudio.cpp has
+ * another). It moves words between memory and the controller's data port when
+ * the controller asks for it.
+ */
+#define DMA_CHANNEL		4u
+#define DMA(r)			(*(volatile uint32_t *)(SDHCI_IO_VIRT + \
+				    0x007000u + DMA_CHANNEL * 0x100u + (r)))
+#define DMA_ENABLE		(*(volatile uint32_t *)(SDHCI_IO_VIRT + 0x007FF0u))
+#define DMA_CS			0x00u
+#define DMA_BLOCK		0x04u
+#define DMA_CS_ACTIVE		(1u << 0)
+#define DMA_CS_END_INT		(3u << 1)
+#define DMA_CS_ERROR		(1u << 8)
+#define DMA_CS_PRIORITY		((8u << 16) | (15u << 20))
+#define DMA_CS_WAIT_WRITES	(1u << 28)
+#define DMA_CS_RESET		(1u << 31)
+#define DMA_TI_WAIT_RESP	(1u << 3)
+#define DMA_TI_DEST_INC		(1u << 4)
+#define DMA_TI_DEST_DREQ	(1u << 6)
+#define DMA_TI_SOURCE_INC	(1u << 8)
+#define DMA_TI_SOURCE_DREQ	(1u << 10)
+#define DMA_TI_EMMC		(11u << 16)
+#define DMA_BUS_RAM		0x40000000u
+#define DMA_BUS_EMMC_DATA	0x7E300020u
+#define DMA_ALIGN		32u		/* a cache line */
+#define DMA_MAX_BLOCKS		32u
+
+struct SDDMABlock {
+	uint32_t info, source, dest, bytes, stride, next, unused[2];
+};
 
 /* SDHCI register offsets. */
 #define SDHCI_DMA_ADDRESS		0x00
@@ -87,6 +127,9 @@ extern "C" int devfs_is_ready(void);
 #define SDHCI_CAPABILITIES		0x40
 #define SDHCI_CAPABILITIES1		0x44
 #define SDHCI_HOST_VERSION		0xFE
+
+/* Host control register. */
+#define SDHCI_CTRL_4BIT			0x02
 
 /* Command register. */
 #define SDHCI_CMD_RESP_NONE		0x00
@@ -136,6 +179,7 @@ extern "C" int devfs_is_ready(void);
 #define SD_CMD_ALL_SEND_CID		2
 #define SD_CMD_SEND_RELATIVE_ADDR	3
 #define SD_CMD_SELECT_CARD		7
+#define SD_ACMD_SET_BUS_WIDTH		6
 #define SD_CMD_SEND_IF_COND		8
 #define SD_CMD_SEND_CSD			9
 #define SD_CMD_STOP_TRANSMISSION	12
@@ -156,6 +200,8 @@ extern "C" int devfs_is_ready(void);
 
 /* A card may be busy for up to 500 ms after a write (SD 3.0, 4.6.2). */
 #define SD_DATA_TIMEOUT_US		1000000
+/* For a whole command's data by DMA. */
+#define SD_DMA_TIMEOUT_US		5000000
 
 /* Primary MBR partition table. */
 #define MBR_SIGNATURE_OFFSET		510
@@ -227,6 +273,7 @@ public:
 
 	int readBlocks(uint64_t sector, uint32_t count, void *data);
 	int writeBlocks(uint64_t sector, uint32_t count, const void *data);
+	void selfTest(uint32_t what);
 
 	bool getRegion(uint32_t minor, uint64_t *base_sector,
 		       uint64_t *sector_count, uint32_t *sector_size) const;
@@ -267,6 +314,15 @@ private:
 		    bool index_check, bool data, bool read, uint32_t blocks,
 		    uint32_t *resp);
 	int transferData(bool read, uint32_t blocks, void *data);
+	void dmaInit(void);
+	bool dmaPrepare(bool read, uint32_t blocks, void *data);
+	int dmaTransfer(bool read, uint32_t blocks, void *data);
+	int waitTransfer(void);
+	int transfer(bool read, uint32_t sector, uint32_t blocks, void *data);
+	void wideBus(void);
+	bool testPart(uint64_t sector, uint32_t count, uint8_t *a, uint8_t *b,
+		      bool write, uint32_t seed);
+	static void interrupt(void *arg);
 	int readSectorsLocked(uint64_t sector, uint32_t count, void *data);
 	int writeSectorsLocked(uint64_t sector, uint32_t count,
 			       const void *data);
@@ -280,6 +336,13 @@ private:
 	uint32_t partition_count;
 	uint32_t rca;
 	uint32_t last_write_us;
+	uint32_t write_gap_us;
+	uint32_t irq_event;
+	SDDMABlock *dma_blocks;		/* NULL: PIO only */
+	uint32_t dma_blocks_bus;
+	uint32_t dma_failures;
+	bool dma_off;			/* for selfTest() */
+	uint32_t bus_width;
 	uint64_t total_bytes;
 	bool card_present;
 	bool high_capacity;
@@ -461,7 +524,7 @@ BCM2835SDHCI::regWrite32(uint32_t off, uint32_t val)
 {
 	uint32_t now = nowUs();
 
-	while ((uint32_t)(now - last_write_us) < SDHCI_TWO_TICK_DELAY_US)
+	while ((uint32_t)(now - last_write_us) < write_gap_us)
 		now = nowUs();
 
 	*sdhciReg(off) = val;
@@ -522,7 +585,11 @@ BCM2835SDHCI::waitInhibit(uint32_t timeout_us)
 			return true;
 		if ((uint32_t)(nowUs() - start) >= timeout_us)
 			return false;
-		delayUs(1);
+		/* Short, or a card still at work on what it was sent. */
+		if ((uint32_t)(nowUs() - start) >= 500)
+			IOSleep(1);
+		else
+			delayUs(1);
 	}
 }
 
@@ -701,7 +768,9 @@ BCM2835SDHCI::controllerInit(void)
 	regWrite32(SDHCI_INT_STATUS_ENABLE,
 	    SDHCI_STATUS_NORMAL_ENABLE |
 	    (SDHCI_ERROR_ENABLE_ALL << 16));
-	regWrite32(SDHCI_INT_SIGNAL_ENABLE, 0);
+	/* These reach the ARM only while waitTransfer() lets them. */
+	regWrite32(SDHCI_INT_SIGNAL_ENABLE,
+	    SDHCI_INT_XFER_COMPLETE | (SDHCI_ERROR_ENABLE_ALL << 16));
 	regWrite32(SDHCI_INT_STATUS, 0xFFFFFFFFu);
 
 	if (emmc_clock_hz == 0) {
@@ -846,6 +915,364 @@ BCM2835SDHCI::transferData(bool read, uint32_t blocks, void *data)
 	return 0;
 }
 
+/* ---- DMA ---- */
+
+/* Runs with interrupts off. The transfer's owner looks at what happened. */
+void
+BCM2835SDHCI::interrupt(void *arg)
+{
+	BCM2835SDHCI *self = (BCM2835SDHCI *)arg;
+
+	arm_irq_disable2(BCM2835_IRQ2_EMMC);
+	thread_wakeup((event_t)&self->irq_event);
+}
+
+void
+BCM2835SDHCI::dmaInit(void)
+{
+	uint32_t msg[8] = { sizeof(msg), 0, 0x00060001, 4, 0, 0, 0, 0 };
+	uint32_t wanted = 1;
+
+	(void)PE_parse_boot_argn("sddma", &wanted, sizeof(wanted));
+	if (wanted == 0)
+		return;
+	/* The channels that the firmware does not use itself. */
+	if (pe_arm_mbox_call(msg, sizeof(msg)) != 0 ||
+	    !(msg[5] & (1u << DMA_CHANNEL))) {
+		IOLog("BCM2835SDHCI: DMA channel %u is taken (0x%x)\n",
+		    DMA_CHANNEL, msg[5]);
+		return;
+	}
+	dma_blocks = (SDDMABlock *)IOMallocAligned(
+	    DMA_MAX_BLOCKS * sizeof(SDDMABlock), PAGE_SIZE);
+	if (dma_blocks == NULL)
+		return;
+	dma_blocks_bus = DMA_BUS_RAM | (pmap_find_phys(kernel_pmap,
+	    (addr64_t)(uintptr_t)dma_blocks) << PAGE_SHIFT);
+	sdhciBarrier();
+	DMA_ENABLE |= 1u << DMA_CHANNEL;
+	DMA(DMA_CS) = DMA_CS_RESET;
+	sdhciBarrier();
+	pe_arm_set_sd_handler(interrupt, this);
+}
+
+/* The list of pieces of memory for one command. False: not by DMA. */
+bool
+BCM2835SDHCI::dmaPrepare(bool read, uint32_t blocks, void *data)
+{
+	uint32_t va = (uint32_t)(uintptr_t)data;
+	uint32_t left = blocks * SD_SECTOR_SIZE;
+	uint32_t n = 0;
+
+	if (dma_blocks == NULL || dma_off || (va & (DMA_ALIGN - 1)) != 0)
+		return false;
+	while (left > 0) {
+		uint32_t bytes = PAGE_SIZE - (va & PAGE_MASK);
+		ppnum_t page = pmap_find_phys(kernel_pmap, (addr64_t)va);
+		uint32_t bus = DMA_BUS_RAM | (page << PAGE_SHIFT) |
+		    (va & PAGE_MASK);
+		SDDMABlock *b = &dma_blocks[n];
+
+		if (page == 0 || n == DMA_MAX_BLOCKS)
+			return false;
+		if (bytes > left)
+			bytes = left;
+		b->info = DMA_TI_WAIT_RESP | DMA_TI_EMMC | (read ?
+		    DMA_TI_SOURCE_DREQ | DMA_TI_DEST_INC :
+		    DMA_TI_DEST_DREQ | DMA_TI_SOURCE_INC);
+		b->source = read ? DMA_BUS_EMMC_DATA : bus;
+		b->dest = read ? bus : DMA_BUS_EMMC_DATA;
+		b->bytes = bytes;
+		b->stride = 0;
+		b->next = 0;
+		if (n > 0)
+			b[-1].next = dma_blocks_bus + n * sizeof(SDDMABlock);
+		n++;
+		va += bytes;
+		left -= bytes;
+	}
+	arm_dcache_clean_range((uint32_t)(uintptr_t)dma_blocks,
+	    n * sizeof(SDDMABlock));
+	/* No line of the buffer may be written back over what the DMA writes. */
+	if (read)
+		arm_dcache_inval_range((uint32_t)(uintptr_t)data,
+		    blocks * SD_SECTOR_SIZE);
+	else
+		arm_dcache_clean_range((uint32_t)(uintptr_t)data,
+		    blocks * SD_SECTOR_SIZE);
+	return true;
+}
+
+/* Sleep until the controller is done, the card's own work included. */
+int
+BCM2835SDHCI::waitTransfer(void)
+{
+	uint32_t start = nowUs(), status;
+
+	for (;;) {
+		assert_wait_timeout((event_t)&irq_event, THREAD_UNINT, 1000,
+		    1000 * NSEC_PER_USEC);
+		status = regRead32(SDHCI_INT_STATUS);
+		if ((status & (SDHCI_INT_XFER_COMPLETE | SDHCI_INT_ERROR |
+		    0xFFFF0000u)) != 0) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			break;
+		}
+		if ((uint32_t)(nowUs() - start) >= SD_DMA_TIMEOUT_US) {
+			clear_wait(current_thread(), THREAD_AWAKENED);
+			return -ETIMEDOUT;
+		}
+		/* It is there at once if the end came since that look. */
+		arm_irq_enable2(BCM2835_IRQ2_EMMC);
+		(void)thread_block(THREAD_CONTINUE_NULL);
+		arm_irq_disable2(BCM2835_IRQ2_EMMC);
+	}
+	if ((status & (SDHCI_INT_ERROR | 0xFFFF0000u)) != 0)
+		return statusToError(status);
+	return 0;
+}
+
+/* The data of a command that the card has accepted, after dmaPrepare(). */
+int
+BCM2835SDHCI::dmaTransfer(bool read, uint32_t blocks, void *data)
+{
+	uint32_t start;
+	int err;
+
+	sdhciBarrier();
+	DMA(DMA_CS) = DMA_CS_END_INT;
+	DMA(DMA_BLOCK) = dma_blocks_bus;
+	DMA(DMA_CS) = DMA_CS_WAIT_WRITES | DMA_CS_PRIORITY | DMA_CS_ACTIVE;
+	sdhciBarrier();
+
+	err = waitTransfer();
+	/* The last words of a read may still be on their way to memory. */
+	start = nowUs();
+	sdhciBarrier();
+	while (err == 0 && (DMA(DMA_CS) & DMA_CS_ACTIVE)) {
+		if ((uint32_t)(nowUs() - start) >= 10000)
+			err = -EIO;
+	}
+	if (DMA(DMA_CS) & DMA_CS_ERROR)
+		err = -EIO;
+	if (err != 0)
+		DMA(DMA_CS) = DMA_CS_RESET;
+	sdhciBarrier();
+	/* memcpy() may have fetched lines ahead, from the memory beside. */
+	if (read)
+		arm_dcache_inval_range((uint32_t)(uintptr_t)data,
+		    blocks * SD_SECTOR_SIZE);
+	if (err == 0 &&
+	    (regRead16(SDHCI_AUTO_CMD12_ERR_STATUS) & 0x0016u) != 0)
+		err = -EIO;
+	if (err != 0) {
+		resetCmdData();
+		return err;
+	}
+	regWrite32(SDHCI_INT_STATUS, SDHCI_INT_XFER_COMPLETE);
+	return 0;
+}
+
+/* One command and its data. */
+int
+BCM2835SDHCI::transfer(bool read, uint32_t arg, uint32_t blocks, void *data)
+{
+	uint8_t index = read ?
+	    (blocks > 1 ? SD_CMD_READ_MULTIPLE_BLOCK : SD_CMD_READ_SINGLE_BLOCK) :
+	    (blocks > 1 ? SD_CMD_WRITE_MULTIPLE_BLOCK : SD_CMD_WRITE_SINGLE_BLOCK);
+	bool dma = dmaPrepare(read, blocks, data);
+	uint32_t resp[4];
+	int err;
+
+	for (;;) {
+		err = command(index, arg, SDHCI_CMD_RESP_SHORT, true, true,
+		    true, read, blocks, resp);
+		if (err == 0 && (resp[0] & SD_R1_ERRORS)) {
+			resetCmdData();
+			err = -EIO;
+		}
+		if (err == 0)
+			err = dma ? dmaTransfer(read, blocks, data) :
+			    transferData(read, blocks, data);
+		if (err == 0 || !dma)
+			return err;
+
+		IOLog("BCM2835SDHCI: %s of %u by DMA failed (%d), once more "
+		    "without\n", read ? "read" : "write", blocks, err);
+		if (++dma_failures == 5) {
+			IOLog("BCM2835SDHCI: no more DMA\n");
+			dma_off = true;
+		}
+		dma = false;
+		/* The card may still be sending or receiving. */
+		(void)command(SD_CMD_STOP_TRANSMISSION, 0,
+		    SDHCI_CMD_RESP_BUSY, true, true, false, false, 0, NULL);
+	}
+}
+
+/* Four data lines instead of one, if what comes over them is the same. */
+void
+BCM2835SDHCI::wideBus(void)
+{
+	uint32_t resp[4], wanted = 4;
+	uint8_t *one = sector_buf, *four;
+
+	bus_width = 1;
+	(void)PE_parse_boot_argn("sdbus", &wanted, sizeof(wanted));
+	four = (uint8_t *)IOMalloc(SD_SECTOR_SIZE);
+	if (wanted != 4 || four == NULL ||
+	    readSectorsLocked(0, 1, one) != 0)
+		goto out;
+	if (command(SD_CMD_APP_CMD, rca << 16, SDHCI_CMD_RESP_SHORT, true,
+	    true, false, false, 0, resp) != 0 ||
+	    command(SD_ACMD_SET_BUS_WIDTH, 2, SDHCI_CMD_RESP_SHORT, true,
+	    true, false, false, 0, resp) != 0 || (resp[0] & SD_R1_ERRORS))
+		goto out;
+	regWrite8(SDHCI_HOST_CONTROL, SDHCI_CTRL_4BIT);
+	if (readSectorsLocked(0, 1, four) == 0 &&
+	    bcmp(one, four, SD_SECTOR_SIZE) == 0) {
+		bus_width = 4;
+		goto out;
+	}
+	IOLog("BCM2835SDHCI: only one data line works\n");
+	regWrite8(SDHCI_HOST_CONTROL, 0);
+	(void)command(SD_CMD_APP_CMD, rca << 16, SDHCI_CMD_RESP_SHORT, true,
+	    true, false, false, 0, resp);
+	(void)command(SD_ACMD_SET_BUS_WIDTH, 0, SDHCI_CMD_RESP_SHORT, true,
+	    true, false, false, 0, resp);
+out:
+	if (four != NULL)
+		IOFree(four, SD_SECTOR_SIZE);
+}
+
+/*
+ * The boot argument sdtest=1 reads parts of the card by DMA and by PIO,
+ * compares them and says how fast each is. sdtest=2 also writes, behind the
+ * last partition only, and puts back what was there.
+ */
+#define TEST_CHUNK	(64u * 1024u)
+
+bool
+BCM2835SDHCI::testPart(uint64_t sector, uint32_t count, uint8_t *a,
+    uint8_t *b, bool write, uint32_t seed)
+{
+	uint32_t bytes = count * SD_SECTOR_SIZE, i;
+	uint8_t *old = NULL;
+	bool good;
+
+	if (write) {
+		old = (uint8_t *)IOMalloc(bytes);
+		if (old == NULL)
+			return false;
+		dma_off = true;
+		good = readBlocks(sector, count, old) == 0;
+		dma_off = false;
+		for (i = 0; i < bytes; i++)
+			b[i] = (uint8_t)(i * 7 + (i >> 9) + seed);
+		good = good && writeBlocks(sector, count, b) == 0;
+	} else {
+		memset(b, 0x5A, bytes);
+		good = readBlocks(sector, count, b) == 0;
+	}
+	memset(a, 0xA5, bytes);
+	dma_off = true;
+	good = good && readBlocks(sector, count, a) == 0;
+	dma_off = false;
+	good = good && bcmp(a, b, bytes) == 0;
+	if (old != NULL) {
+		good = writeBlocks(sector, count, old) == 0 && good;
+		good = good && readBlocks(sector, count, a) == 0 &&
+		    bcmp(a, old, bytes) == 0;
+		IOFree(old, bytes);
+	}
+	return good;
+}
+
+void
+BCM2835SDHCI::selfTest(uint32_t what)
+{
+	static const uint32_t sizes[] = { 1, 2, 7, 8, 9, 64, 127, 128 };
+	uint64_t sectors = total_bytes / SD_SECTOR_SIZE, behind = 1;
+	uint8_t *a = (uint8_t *)IOMallocAligned(TEST_CHUNK + PAGE_SIZE, PAGE_SIZE);
+	uint8_t *b = (uint8_t *)IOMallocAligned(TEST_CHUNK + PAGE_SIZE, PAGE_SIZE);
+	uint32_t bad = 0, checks = 0, i, mode, small, failures = dma_failures;
+
+	if (a == NULL || b == NULL || dma_blocks == NULL) {
+		IOLog("sd self-test: FAILED, no DMA\n");
+		return;
+	}
+	for (i = 0; i < MBR_PARTITION_COUNT; i++) {
+		if (partitions[i].valid && partitions[i].base_sector +
+		    partitions[i].sector_count > behind)
+			behind = partitions[i].base_sector +
+			    partitions[i].sector_count;
+	}
+	/* Sizes, and buffers that start inside a page or a cache line. */
+	for (i = 0; i < 256; i++) {
+		uint32_t n = sizes[i % 8];
+
+		checks++;
+		if (!testPart((uint64_t)i * 3001 % (sectors - n), n,
+		    a, b + (i / 8 % 4) * 1000 / 32 * 32 + (i % 11 == 10 ? 4 : 0),
+		    false, i)) {
+			bad++;
+			IOLog("sd self-test: read %u is wrong\n", i);
+		}
+	}
+	if (what >= 2 && partition_count > 0 && sectors - behind > 32768) {
+		for (i = 0; i < 64; i++) {
+			uint32_t n = sizes[i % 8];
+
+			checks++;
+			if (!testPart(sectors - 32768 + i * 128, n, a,
+			    b + (i / 8 % 4) * 1000 / 32 * 32, true, i)) {
+				bad++;
+				IOLog("sd self-test: write %u is wrong\n", i);
+			}
+		}
+	}
+	for (mode = 0; mode < 2; mode++) {
+		dma_off = mode == 0;
+		for (small = 0; small < 2; small++) {
+			uint32_t n = small ? 8 : 128, count = small ? 256 : 64;
+			uint32_t began, us, cpu;
+			time_value_t user, sys, sys2;
+
+			thread_read_times(current_thread(), &user, &sys);
+			began = nowUs();
+			for (i = 0; i < count; i++)
+				(void)readBlocks(small ? (uint64_t)i * 1009 :
+				    (uint64_t)i * n, n, b);
+			us = nowUs() - began;
+			thread_read_times(current_thread(), &user, &sys2);
+			cpu = (sys2.seconds - sys.seconds) * 1000000 +
+			    sys2.microseconds - sys.microseconds;
+			IOLog("sd self-test: %u reads of %u KB, %s: %u us, "
+			    "%u KB/s, processor %u us\n", count, n / 2,
+			    mode ? "DMA" : "PIO", us, (uint32_t)((uint64_t)
+			    count * n * 500000 / (us + 1)), cpu);
+		}
+	}
+	dma_off = false;
+	if (dma_failures != failures)
+		bad++;
+	if (bad == 0)
+		IOLog("sd self-test: ok (%u checks)\n", checks);
+	else
+		IOLog("sd self-test: FAILED %u of %u checks\n", bad, checks);
+	IOFreeAligned(a, TEST_CHUNK + PAGE_SIZE);
+	IOFreeAligned(b, TEST_CHUNK + PAGE_SIZE);
+}
+
+static void
+sdTestThread(void *arg)
+{
+	uint32_t what = 1;
+
+	(void)PE_parse_boot_argn("sdtest", &what, sizeof(what));
+	((BCM2835SDHCI *)arg)->selfTest(what);
+}
+
 int
 BCM2835SDHCI::readSectorsLocked(uint64_t sector, uint32_t count, void *data)
 {
@@ -861,23 +1288,9 @@ BCM2835SDHCI::readSectorsLocked(uint64_t sector, uint32_t count, void *data)
 		    SD_MAX_TRANSFER_BLOCKS : count;
 		uint32_t arg = high_capacity ? (uint32_t)sector :
 		    (uint32_t)(sector * SD_SECTOR_SIZE);
-		uint32_t resp[4];
 		int err;
 
-		err = command(n > 1 ? SD_CMD_READ_MULTIPLE_BLOCK :
-		    SD_CMD_READ_SINGLE_BLOCK, arg,
-		    SDHCI_CMD_RESP_SHORT, true, true, true, true, n, resp);
-		if (err) {
-			IOLog("BCM2835SDHCI: read of %u at %llu failed (%d)\n",
-			    n, sector, err);
-			return err;
-		}
-		if (resp[0] & SD_R1_ERRORS) {
-			resetCmdData();
-			return -EIO;
-		}
-
-		err = transferData(true, n, p);
+		err = transfer(true, arg, n, p);
 		if (err) {
 			IOLog("BCM2835SDHCI: read of %u at %llu failed (%d)\n",
 			    n, sector, err);
@@ -908,23 +1321,9 @@ BCM2835SDHCI::writeSectorsLocked(uint64_t sector, uint32_t count,
 		    SD_MAX_TRANSFER_BLOCKS : count;
 		uint32_t arg = high_capacity ? (uint32_t)sector :
 		    (uint32_t)(sector * SD_SECTOR_SIZE);
-		uint32_t resp[4];
 		int err;
 
-		err = command(n > 1 ? SD_CMD_WRITE_MULTIPLE_BLOCK :
-		    SD_CMD_WRITE_SINGLE_BLOCK, arg,
-		    SDHCI_CMD_RESP_SHORT, true, true, true, false, n, resp);
-		if (err) {
-			IOLog("BCM2835SDHCI: write of %u at %llu failed (%d)\n",
-			    n, sector, err);
-			return err;
-		}
-		if (resp[0] & SD_R1_ERRORS) {
-			resetCmdData();
-			return -EIO;
-		}
-
-		err = transferData(false, n, (void *)p);
+		err = transfer(false, arg, n, (void *)p);
 		if (err) {
 			IOLog("BCM2835SDHCI: write of %u at %llu failed (%d)\n",
 			    n, sector, err);
@@ -1092,7 +1491,9 @@ BCM2835SDHCI::cardInit(void)
 	 * Identification and CMD16 use the 400 kHz clock.  Standard-speed
 	 * data transfers use up to 25 MHz.
 	 */
-	if (!setClock(25000000))
+	if (setClock(25000000))
+		write_gap_us = 2;	/* two ticks are 0.08 us now */
+	else
 		IOLog("BCM2835SDHCI: clock switch failed, continuing at 400 kHz\n");
 
 	card_present = true;
@@ -1439,6 +1840,12 @@ BCM2835SDHCI::cleanup(void)
 {
 	if (gSDHCI == this)
 		gSDHCI = NULL;
+	if (dma_blocks) {
+		pe_arm_set_sd_handler(NULL, NULL);
+		IOFreeAligned(dma_blocks,
+		    DMA_MAX_BLOCKS * sizeof(SDDMABlock));
+		dma_blocks = NULL;
+	}
 	if (lock) {
 		IOLockFree(lock);
 		lock = NULL;
@@ -1459,6 +1866,11 @@ BCM2835SDHCI::start(IOService *provider)
 	partition_count = 0;
 	rca = 0;
 	last_write_us = 0;
+	write_gap_us = SDHCI_TWO_TICK_DELAY_US;
+	dma_blocks = NULL;
+	dma_failures = 0;
+	dma_off = false;
+	bus_width = 1;
 	total_bytes = 0;
 	card_present = false;
 	high_capacity = false;
@@ -1493,6 +1905,10 @@ BCM2835SDHCI::start(IOService *provider)
 		return false;
 	}
 
+	dmaInit();
+	wideBus();
+	IOLog("BCM2835SDHCI: %u data line%s, %s\n", bus_width,
+	    bus_width == 1 ? "" : "s", dma_blocks ? "DMA" : "PIO");
 	gSDHCI = this;
 
 	(void)mbrDetect();
@@ -1528,6 +1944,10 @@ BCM2835SDHCI::start(IOService *provider)
 
 	if (devfs_is_ready())
 		registerDevfsNode();
+
+	uint32_t test = 0;
+	if (PE_parse_boot_argn("sdtest", &test, sizeof(test)) && test != 0)
+		(void)IOCreateThread(sdTestThread, this);
 
 	return true;
 }

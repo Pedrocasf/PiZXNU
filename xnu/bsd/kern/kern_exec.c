@@ -3046,6 +3046,52 @@ static char		init_program_name[128] = "/sbin/launchd";
 
 struct execve_args	init_exec_args;
 
+#if defined(__arm__)
+/*
+ * PiZXNU: "rdover=/one/folder,/another" puts the volumes of the ramdisk, md0,
+ * md1 and so on, over these folders of the root, to try something in iOS
+ * without writing it to the card. Done as process 1 before it runs anything.
+ */
+static void
+mount_ram_disks_over(proc_t p)
+{
+	static char		folders[256];
+	/* In the process: struct hfs_mount_args, then the texts. */
+	struct {
+		uint32_t	args[16];
+		char		type[4], device[12], folder[128];
+	} page;
+	char			*next = folders, *folder;
+	mach_vm_offset_t	at = 0;
+	int			n = 0, error, retval[2];
+
+	if (!PE_parse_boot_argn("rdover", folders, sizeof(folders)) ||
+	    mach_vm_allocate(current_map(), &at, PAGE_SIZE,
+	    VM_FLAGS_ANYWHERE) != KERN_SUCCESS)
+		return;
+	while ((folder = strsep(&next, ",")) != NULL) {
+		struct mount_args mount_args;
+
+		bzero(&page, sizeof(page));
+		page.args[0] = (uint32_t)at + offsetof(__typeof__(page), device);
+		strlcpy(page.type, "hfs", sizeof(page.type));
+		snprintf(page.device, sizeof(page.device), "/dev/md%d", n++);
+		strlcpy(page.folder, folder, sizeof(page.folder));
+		error = copyout(&page, CAST_USER_ADDR_T(at), sizeof(page));
+		mount_args.type = CAST_USER_ADDR_T(at +
+		    offsetof(__typeof__(page), type));
+		mount_args.path = CAST_USER_ADDR_T(at +
+		    offsetof(__typeof__(page), folder));
+		mount_args.flags = MNT_RDONLY;
+		mount_args.data = CAST_USER_ADDR_T(at);
+		if (error == 0)
+			error = mount(p, &mount_args, retval);
+		printf("%s over %s: error %d\n", page.device, folder, error);
+	}
+	(void)mach_vm_deallocate(current_map(), at, PAGE_SIZE);
+}
+#endif
+
 /*
  * load_init_program
  *
@@ -3128,6 +3174,9 @@ load_init_program(proc_t p)
 	 * So that mach_init task is set with uid,gid 0 token 
 	 */
 	set_security_token(p);
+#if defined(__arm__)
+	mount_ram_disks_over(p);
+#endif
 
 	error = execve(p,&init_exec_args,retval);
 	if (error)

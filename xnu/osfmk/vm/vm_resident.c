@@ -3903,6 +3903,13 @@ did_consider:
 
 				color = m1->phys_page & vm_color_mask;
 #if MACH_ASSERT
+				/*
+				 * PiZXNU: each of these walks the whole list.
+				 * For a large run (the 3D unit's 64 MB) that
+				 * took half a minute, so there the lists are
+				 * only checked before and after all of it.
+				 */
+				if (contig_pages <= 256)
 				vm_page_verify_free_list(&vm_page_queue_free[color],
 							 color, m1, TRUE);
 #endif
@@ -3913,6 +3920,7 @@ did_consider:
 				m1->pageq.next = NULL;
 				m1->pageq.prev = NULL;
 #if MACH_ASSERT
+				if (contig_pages <= 256)
 				vm_page_verify_free_list(&vm_page_queue_free[color],
 							 color, VM_PAGE_NULL, FALSE);
 #endif

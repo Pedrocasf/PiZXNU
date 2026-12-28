@@ -286,22 +286,51 @@ sleh_abort(arm_saved_state_t *state, int type)
 extern void	arm_console_tick_intr(arm_saved_state_t *state);
 extern void	pe_arm_console_intr(void);
 
+/* The 3D unit's driver, once it is there. */
+void		pe_arm_set_v3d_handler(void (*handler)(void *), void *arg);
+static void	(*v3d_handler)(void *);
+static void	*v3d_handler_arg;
+
+void
+pe_arm_set_v3d_handler(void (*handler)(void *), void *arg)
+{
+	v3d_handler_arg = arg;
+	v3d_handler = handler;
+}
+
+/* The same for the SD card's. */
+void		pe_arm_set_sd_handler(void (*handler)(void *), void *arg);
+static void	(*sd_handler)(void *);
+static void	*sd_handler_arg;
+
+void
+pe_arm_set_sd_handler(void (*handler)(void *), void *arg)
+{
+	sd_handler_arg = arg;
+	sd_handler = handler;
+}
+
 void
 sleh_irq(arm_saved_state_t *state)
 {
 	struct cpu_data *cpu = arm_cpu_datap();
-	uint32_t pending;
+	uint32_t pending, pending2;
 
 	cpu->cpu_interrupt_level++;
 
 	pending = arm_irq_pending1();
+	pending2 = arm_irq_pending2();
 	if (pending & BCM2835_IRQ_SYSTIMER1)
 		rtclock_intr();
 	if (pending & BCM2835_IRQ_SYSTIMER3)
 		arm_console_tick_intr(state);
 	if ((pending & BCM2835_IRQ_USB) ||
-	    (arm_irq_pending2() & BCM2835_IRQ2_UART0))
+	    (pending2 & BCM2835_IRQ2_UART0))
 		pe_arm_console_intr();
+	if ((pending & BCM2835_IRQ_V3D) && v3d_handler != NULL)
+		v3d_handler(v3d_handler_arg);
+	if ((pending2 & BCM2835_IRQ2_EMMC) && sd_handler != NULL)
+		sd_handler(sd_handler_arg);
 
 	cpu->cpu_interrupt_level--;
 

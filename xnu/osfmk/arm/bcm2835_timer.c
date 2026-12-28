@@ -115,7 +115,12 @@ arm_irq_enable2(uint32_t bits)
 uint32_t
 arm_irq_pending2(void)
 {
-	return *reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_PENDING2);
+	uint32_t pending;
+
+	arm_dsb();
+	pending = *reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_PENDING2);
+	arm_dsb();
+	return pending;
 }
 
 void
@@ -126,10 +131,27 @@ arm_irq_disable1(uint32_t bits)
 	arm_dsb();
 }
 
+void
+arm_irq_disable2(uint32_t bits)
+{
+	arm_dsb();
+	*reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_DISABLE2) = bits;
+	arm_dsb();
+}
+
+/*
+ * Reads of two peripherals can come back swapped (BCM2835 ARM Peripherals,
+ * 1.3), and an interrupt may come right after a read of another one.
+ */
 uint32_t
 arm_irq_pending1(void)
 {
-	return *reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_PENDING1);
+	uint32_t pending;
+
+	arm_dsb();
+	pending = *reg32(BCM2835_IRQ_BASE + ARMCTRL_IRQ_PENDING1);
+	arm_dsb();
+	return pending;
 }
 
 uint32_t

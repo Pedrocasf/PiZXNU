@@ -1,0 +1,15 @@
+// PiZXNU: streams that swallow everything; Mesa has them for debugging only.
+#pragma once
+#include <new>
+namespace std {
+struct ios_base { enum openmode { in, out, app }; };
+inline ios_base::openmode operator|(ios_base::openmode a, ios_base::openmode) { return a; }
+class ostream : public ios_base {};
+template <class T> ostream &operator<<(ostream &os, const T &) { return os; }
+struct __width {};
+inline __width setw(int) { return __width(); }
+struct ofstream : ostream { void open(const char *, openmode) {} void close() {} bool is_open() { return false; } };
+struct ifstream { explicit ifstream(const char *) {} bool fail() { return true; } };
+inline ostream &endl(ostream &os) { return os; }
+extern ostream cerr;
+}

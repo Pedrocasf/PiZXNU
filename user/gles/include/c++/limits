@@ -1,0 +1,13 @@
+#pragma once
+#include <limits.h>
+namespace std {
+template <class T> struct numeric_limits;
+template <> struct numeric_limits<int> {
+	static constexpr int max() { return INT_MAX; }
+	static constexpr int min() { return INT_MIN; }
+};
+template <> struct numeric_limits<unsigned> {
+	static constexpr unsigned max() { return UINT_MAX; }
+	static constexpr unsigned min() { return 0; }
+};
+}

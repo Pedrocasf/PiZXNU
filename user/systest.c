@@ -5,6 +5,9 @@
  * iOS's libsyscall, reports on /dev/console and halts the machine.
  */
 
+#include "v3d_jobs.h"
+#include "v3d_user.h"
+
 typedef unsigned char u8;
 typedef unsigned int u32;
 typedef unsigned long long u64;
@@ -828,6 +831,7 @@ test_mach(void)
 #define PORT_COPY_SEND	(19u << 16)		/* disposition of a port */
 
 static u32	reply_port;
+static u32	find_tries = 50;	/* tenths of a second */
 static u32	big_msg[1200], big_reply[1200];	/* over 4096 bytes each */
 
 /* Sends big_msg (words long) to port; the answer comes in big_reply. */
@@ -879,7 +883,7 @@ find_service(u32 master, const char *matching)
 	u32 service = 0, tries, n;
 
 	/* Drivers may still be starting. */
-	for (tries = 0; tries < 50 && service == 0; tries++) {
+	for (tries = 0; tries < find_tries && service == 0; tries++) {
 		put_ndr(6);
 		big_msg[8] = 0;
 		n = put_string(&big_msg[10], matching);
@@ -887,7 +891,7 @@ find_service(u32 master, const char *matching)
 		if (rpc(master, 2804, 10 + (n + 3) / 4, 0) && rpc_port() != 0 &&
 		    rpc(rpc_port(), 2802, 6, 0))
 			service = rpc_port();
-		if (service == 0) {
+		if (service == 0 && find_tries > 1) {
 			u64 t = now() + 100000;
 			call2((u32)-90, (u32)t, (u32)(t >> 32));
 		}
@@ -970,6 +974,20 @@ map_memory(u32 connection, u32 task, u32 type)
 	if (rpc(connection, 2819, 16, 1) && big_reply[8] == 0)
 		return (void *)big_reply[9];
 	return 0;
+}
+
+/* IOConnectUnmapMemory */
+static int
+unmap_memory(u32 connection, u32 task, u32 type, void *address)
+{
+	big_msg[6] = 1;
+	big_msg[7] = task;
+	big_msg[8] = 0;
+	big_msg[9] = PORT_COPY_SEND;
+	put_ndr(10);
+	big_msg[12] = type;
+	big_msg[13] = (u32)address;
+	return rpc(connection, 2853, 14, 1) && big_reply[8] == 0;
 }
 
 static const char picture[] =
@@ -1102,6 +1120,240 @@ test_display(void)
 	swap.source[1][3] = swap.dest[1][3] = 480;
 	check(method(display, 5, 0, 0, &swap, sizeof(swap), 0, 0) == 0,
 	    "nothing outside of a picture");
+}
+
+/*
+ * The 3D unit, which QEMU does not have: jobs as a program sends them
+ * (v3d_user.h). The kernel must refuse a bad one, and survive an endless one.
+ */
+static u32	v3d;			/* the connection */
+static struct job job;
+
+/* A call with numbers only; its results are in big_reply[10], [12] ... */
+static int
+v3d_call(u32 selector, u32 a, u32 b, u32 nin, u32 nout)
+{
+	u32 in[2];
+
+	in[0] = a;
+	in[1] = b;
+	return method(v3d, selector, in, nin, 0, 0, nout, 0) != 0;
+}
+
+static u32
+v3d_shader(const uint32_t *code, u32 size)
+{
+	return v3d_call(V3D_CALL_CREATE_SHADER, (u32)code, size, 2, 1) ?
+	    big_reply[10] : 0;
+}
+
+/* Hands the job in; its number, or 0. */
+static u32
+v3d_submit(void)
+{
+	return method(v3d, V3D_CALL_SUBMIT, 0, 0, &job.args, sizeof(job.args),
+	    1, 0) != 0 ? big_reply[10] : 0;
+}
+
+static int
+v3d_run(void)
+{
+	u32 number = v3d_submit();
+
+	return number != 0 &&
+	    v3d_call(V3D_CALL_WAIT_JOB, number, 5000000, 2, 0);
+}
+
+static u32
+v3d_failures(void)
+{
+	return v3d_call(V3D_CALL_FAILURES, 0, 0, 0, 1) ? big_reply[10] : 99;
+}
+
+static int
+v3d_picture_good(volatile u32 *picture)
+{
+	u32 i, k;
+	int good = 1;
+
+	for (i = 0; i < sizeof(job_points) / sizeof(job_points[0]); i++) {
+		u32 p = picture[job_points[i].y * JOB_WIDTH + job_points[i].x];
+
+		for (k = 0; k < 32; k += 8) {
+			int off = (int)(p >> k & 0xff) -
+			    (int)(job_points[i].colour >> k & 0xff);
+			good &= off > -12 && off < 12;
+		}
+		if (!good) {
+			put("syscall self-test: 3D: pixel ");
+			putnum(i);
+			put(" is ");
+			putnum(p);
+			put("; tiles with a drawing:");
+			for (i = 0; i < 64; i++) {
+				u32 x, y, n = 0;
+
+				for (y = 0; y < 64; y++)
+					for (x = 0; x < 64; x++)
+						n += (i >> 3) * 64 + y < 480 &&
+						    picture[((i >> 3) * 64 + y)
+						    * JOB_WIDTH + (i & 7) * 64
+						    + x] != JOB_GREY &&
+						    (i & 7) < 5;
+				if ((i & 7) == 0)
+					put(" /");
+				if ((i & 7) < 5) {
+					put(" ");
+					putnum(n);
+				}
+			}
+			put("\n");
+			break;
+		}
+	}
+	return good;
+}
+
+static void
+test_3d(void)
+{
+	u32 host, task, master = 0, handles[BO_COUNT], i, n, last_job = 0;
+	volatile u32 *picture, *vertices;
+	volatile unsigned short *indices;
+	const u32 *from = (const u32 *)job_vertices;
+	u32 free_bytes, endless;
+	u64 start;
+
+	call0((u32)-29);
+	host = last.r0;
+	call0((u32)-28);
+	task = last.r0;
+	if (rpc(host, 205, 6, 0))
+		master = rpc_port();
+	find_tries = 1;			/* it has had the time to start */
+	v3d = open_service(master, task, "<dict><key>IOProviderClass</key>"
+	    "<string>BCM2835V3D</string></dict>");
+	find_tries = 50;
+	if (v3d == 0) {
+		put("syscall self-test: no 3D unit\n");
+		return;
+	}
+	check(v3d_call(V3D_CALL_INFO, 0, 0, 0, 5) &&
+	    big_reply[10] == 0x02443356 && big_reply[16] >= 8 << 20,
+	    "3D: what it is");
+	free_bytes = big_reply[18];
+
+	for (i = 0; i < 2; i++)
+		handles[i] = v3d_call(V3D_CALL_CREATE, i == BO_PICTURE ?
+		    JOB_WIDTH * JOB_HEIGHT * 4 : 256 + 60000 * 2, 0, 1, 2) ?
+		    big_reply[10] : 0;
+	handles[BO_PIXEL] = v3d_shader(pixel_shader, sizeof(pixel_shader));
+	handles[BO_VERTEX] = v3d_shader(vertex_shader, sizeof(vertex_shader));
+	handles[BO_COORDINATE] = v3d_shader(coordinate_shader,
+	    sizeof(coordinate_shader));
+	check(handles[0] && handles[1] && handles[2] && handles[3] &&
+	    handles[4], "3D: memory and shaders");
+	picture = map_memory(v3d, task, handles[BO_PICTURE]);
+	vertices = map_memory(v3d, task, handles[BO_VERTICES]);
+	check(picture != 0 && vertices != 0, "3D: memory mapped");
+	if (picture == 0 || vertices == 0)
+		return;
+	for (i = 0, n = 0; i < JOB_WIDTH * JOB_HEIGHT; i++)
+		n |= picture[i];
+	check(n == 0, "3D: memory is empty at first");
+	check(map_memory(v3d, task, handles[BO_PIXEL]) == 0,
+	    "3D: a shader can't be mapped");
+	for (i = 0; i < sizeof(job_vertices) / 4; i++)
+		vertices[i] = from[i];
+	indices = (volatile unsigned short *)vertices + 128;
+	for (i = 0, n = 0; i < 60000; i++) {
+		indices[i] = (unsigned short)n;
+		n = n == 2 ? 0 : n + 1;
+	}
+
+#define NEW_JOB(count) do {					\
+		job_triangle(&job, count);			\
+		for (u32 h = 0; h < BO_COUNT; h++)		\
+			job.handles[h] = handles[h];		\
+	} while (0)
+	NEW_JOB(0);
+	check(v3d_run() && v3d_failures() == 0, "3D: a job is done");
+	check(v3d_picture_good(picture), "3D: its picture");
+
+	NEW_JOB(0);
+	job.commands[job.at_shader] = 65;
+	check(v3d_submit() == 0, "3D: refuse an unchecked shader record");
+	NEW_JOB(0);
+	job.args.height = 512;
+	check(v3d_submit() == 0, "3D: refuse to draw outside of a picture");
+	NEW_JOB(0);
+	job.handles[BO_PICTURE] = 1000;
+	check(v3d_submit() == 0, "3D: refuse memory that isn't there");
+	NEW_JOB(0);
+	job.args.bin_cl = 0xC0001000;
+	check(v3d_submit() == 0, "3D: refuse commands in kernel memory");
+	check(v3d_shader(dma_shader, sizeof(dma_shader)) == 0,
+	    "3D: refuse a shader with DMA");
+
+	/* 1000 triangles: more than the binner has at first. */
+	for (i = 0; i < JOB_WIDTH * JOB_HEIGHT; i++)
+		picture[i] = 0;
+	NEW_JOB(3000);
+	check(v3d_run() && v3d_failures() == 0 && v3d_picture_good(picture),
+	    "3D: a thousand triangles");
+
+	/* One after another, as fast as they go. */
+	start = now();
+	for (i = 0; i < 200; i++) {
+		NEW_JOB(0);
+		last_job = v3d_submit();
+		if (last_job == 0)
+			break;
+	}
+	check(i == 200 && v3d_call(V3D_CALL_WAIT_JOB, last_job, 5000000, 2, 0),
+	    "3D: 200 jobs");
+	put("syscall self-test: 3D: 200 pictures in ");
+	putnum((u32)(now() - start));
+	put(" us\n");
+	NEW_JOB(0);
+	(void)v3d_submit();
+	check(v3d_call(V3D_CALL_WAIT_MEMORY, handles[BO_PICTURE], 5000000, 2,
+	    0) && v3d_picture_good(picture), "3D: wait for a picture");
+
+	/* A shader that never ends, twice; then a good job. */
+	endless = v3d_shader(endless_shader, sizeof(endless_shader));
+	for (i = 0; i < 2; i++) {
+		NEW_JOB(0);
+		job.handles[BO_PIXEL] = endless;
+		job.args.uniforms_size = 4;
+		check(endless != 0 && v3d_run() && v3d_failures() == i + 1,
+		    "3D: an endless job is stopped");
+	}
+	for (i = 0; i < JOB_WIDTH * JOB_HEIGHT; i++)
+		picture[i] = 0;
+	NEW_JOB(0);
+	check(v3d_run() && v3d_failures() == 2 && v3d_picture_good(picture),
+	    "3D: it works again after that");
+
+	/* 500000 triangles: their lists are far larger than 2 MB. */
+	NEW_JOB(60000);
+	job_repeat(&job, 25);
+	check(v3d_run() && v3d_failures() == 3,
+	    "3D: too many triangles for the binner");
+	NEW_JOB(0);
+	check(v3d_run() && v3d_failures() == 3 && v3d_picture_good(picture),
+	    "3D: and again");
+
+	/* What a program unmaps and closes is given back. */
+	(void)v3d_call(V3D_CALL_CLOSE, endless, 0, 1, 0);
+	check(unmap_memory(v3d, task, handles[BO_PICTURE], (void *)picture) &&
+	    unmap_memory(v3d, task, handles[BO_VERTICES], (void *)vertices),
+	    "3D: unmap");
+	for (i = 0; i < BO_COUNT; i++)
+		check(v3d_call(V3D_CALL_CLOSE, handles[i], 0, 1, 0),
+		    "3D: close a handle");
+	check(v3d_call(V3D_CALL_INFO, 0, 0, 0, 5) &&
+	    big_reply[18] == free_bytes, "3D: all memory is given back");
 }
 
 /*
@@ -1439,6 +1691,7 @@ main(u32 *sp)
 	test_vfork();
 	test_mach();
 	test_display();
+	test_3d();
 	test_input();
 	test_network();
 	test_sound();

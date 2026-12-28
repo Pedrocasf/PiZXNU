@@ -1,0 +1,3 @@
+#pragma once
+#include <pzlibc.h>
+namespace std { using ::qsort; using ::abort; using ::malloc; using ::free; }

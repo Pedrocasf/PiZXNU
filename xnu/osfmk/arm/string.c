@@ -31,7 +31,7 @@
  * (osfmk/i386/bcopy.s and loose_ends.c on Intel, osfmk/ppc/bcopy.s on
  * PowerPC).
  *
- * Copies go a word at a time where source and destination allow it, and only
+ * Copies go by words where source and destination allow it, and only
  * with aligned words, since these also run on device memory and before the
  * MMU is on.
  */
@@ -49,6 +49,24 @@ memcpy(void *dst, const void *src, unsigned long n)
 	if (n >= 16 && (((uintptr_t)d ^ (uintptr_t)s) & 3) == 0) {
 		for (; (uintptr_t)d & 3; n--)
 			*d++ = *s++;
+		/*
+		 * Whole cache lines: eight words at once, and the line after
+		 * next already on its way.
+		 */
+		if (n >= 96) {
+			for (; (uintptr_t)d & 31; n -= 4, d += 4, s += 4)
+				*(word_t *)d = *(const word_t *)s;
+			__asm__ volatile(
+			    "1:	pld	[%1, #64]\n"
+			    "	ldmia	%1!, {r3-r6, r8-r10, ip}\n"
+			    "	sub	%2, %2, #32\n"
+			    "	stmia	%0!, {r3-r6, r8-r10, ip}\n"
+			    "	cmp	%2, #32\n"
+			    "	bhs	1b\n"
+			    : "+r"(d), "+r"(s), "+r"(n) : :
+			    "r3", "r4", "r5", "r6", "r8", "r9", "r10", "ip",
+			    "cc", "memory");
+		}
 		for (; n >= 16; n -= 16, d += 16, s += 16) {
 			uint32_t a = ((const word_t *)s)[0];
 			uint32_t b = ((const word_t *)s)[1];
@@ -103,6 +121,22 @@ memset(void *dst, int c, unsigned long n)
 
 		for (; (uintptr_t)d & 3; n--)
 			*d++ = v;
+		if (n >= 96) {
+			for (; (uintptr_t)d & 31; n -= 4, d += 4)
+				*(word_t *)d = w;
+			__asm__ volatile(
+			    "	mov	r3, %2\n"
+			    "	mov	r4, %2\n"
+			    "	mov	r5, %2\n"
+			    "	mov	r6, %2\n"
+			    "1:	sub	%1, %1, #32\n"
+			    "	stmia	%0!, {r3-r6}\n"
+			    "	cmp	%1, #32\n"
+			    "	stmia	%0!, {r3-r6}\n"
+			    "	bhs	1b\n"
+			    : "+r"(d), "+r"(n) : "r"(w) :
+			    "r3", "r4", "r5", "r6", "cc", "memory");
+		}
 		for (; n >= 16; n -= 16, d += 16) {
 			((word_t *)d)[0] = w;
 			((word_t *)d)[1] = w;

@@ -14,8 +14,24 @@
 #                preemption and user-mode code (osfmk/arm/thread_test.c)
 #   make test-syscalls  boot it with user/systest.c as /sbin/launchd: system calls,
 #                Mach traps, fork, exec and faults in user programs
+#   make test-v3d-checks  test on this computer how the kernel checks jobs for
+#                the 3D unit (user/v3dcheck.c); needs no kernel
+#   make test-pvrtc  test on this computer how the OpenGL ES engine unpacks
+#                PVRTC textures (user/gles/pvrtctest.c); needs no kernel
 #   make ios-repair-image  build/kernel.repair.img: gives the folders of an older
 #                iOS card the right owners (user/fixowners.c)
+#   make gltest-image  build/kernel.gl.img: draws with OpenGL ES 2.0 on a real Pi,
+#                      with iOS's libraries from its card
+#   make eagltest-image  build/kernel.eagl.img: the same through iOS's own
+#                      OpenGLES.framework, with our engine in a ramdisk
+#   make ios-gl-image  build/kernel.iosgl.img: kernel.img for a card, as
+#                      sdcard-ios makes it, with the OpenGL ES engine
+#   make app-image APP=<some.app>  build/kernel.app.img: iOS with an app in
+#                      place of YouTube, from a ramdisk
+#   make install-image APP=<some.app>  the same with an app that installs that
+#                      one on the card
+#   make cube-image    build/kernel.cube.img: all of iOS with that engine, and an
+#                      app that turns a cube behind the YouTube icon
 #   make systest-image  build/kernel.sys.img: the same test for a real Pi
 #   make threadtest-image  build/kernel.threads.img: the same test for a real Pi;
 #                run it with tools/piload --piboot build/kernel.threads.img
@@ -82,7 +98,7 @@ FW_URL   := https://raw.githubusercontent.com/raspberrypi/firmware/$(FW_TAG)/boo
 FW_FILES := bootcode.bin start.elf fixup.dat LICENCE.broadcom
 FW_CACHE := $(CURDIR)/tools/src/firmware-$(FW_TAG)
 
-.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image ios-repair-image test-syscalls test-sd test-sd-mbr test-sd-embedded clean
+.PHONY: all early qemu test sdcard sdcard-full sdcard-ios full ramdisk test-full test-threads threadtest-image usbdiag-image systest-image gltest-image eagltest-image cube-image app-image install-image ios-gl-image ios-repair-image test-syscalls test-v3d-checks test-pvrtc test-sd test-sd-mbr test-sd-embedded clean
 all: early
 early: $(BUILD)/kernel.img
 
@@ -214,9 +230,10 @@ threadtest-image: full
 	$(MAKE) $(BUILD)/kernel.threads.img
 
 # System calls: user/systest.c as /sbin/launchd on its own ramdisk.
-$(BUILD)/systest: user/systest.c
+V3D := $(XNU)/iokit/Drivers/graphics/drvBCM2835V3D
+$(BUILD)/systest: user/systest.c user/v3d_jobs.h $(V3D)/v3d_user.h
 	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
-	    -Os -Wall -Wextra -c -o $@.o $<
+	    -Os -Wall -Wextra -I$(V3D) -c -o $@.o $<
 	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
 
 $(BUILD)/ramdisk.sys.img: $(BUILD)/systest tools/make-hfs-ramdisk.py
@@ -232,10 +249,135 @@ $(BUILD)/piboot_sys.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $
 $(BUILD)/kernel.sys.img: $(BUILD)/piboot_sys.elf
 	llvm-objcopy -O binary $< $@
 
+# A program with iOS's libraries from the card, but without the rest of iOS:
+# user/iosrun.c. build/gltest is what runs unless PROGRAM names another.
+PROGRAM ?= $(BUILD)/gltest
+$(BUILD)/gltest: tools/build-mesa.sh tools/ios-sdk $(shell find user/gles -type f)
+	tools/build-mesa.sh
+
+$(BUILD)/iosrun: user/iosrun.c
+	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
+	    -Os -Wall -Wextra -c -o $@.o $<
+	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
+
+$(BUILD)/ramdisk.gl.img: $(BUILD)/iosrun $(PROGRAM) tools/make-hfs-ramdisk.py
+	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/iosrun --program $(PROGRAM) --size-mb 11 --output $@
+
+# The same with our OpenGL ES engine in place, where iOS's own framework finds
+# it: a second volume after the first. build/eagltest is what runs.
+$(BUILD)/eagltest $(BUILD)/engine/GLEngine: $(BUILD)/gltest
+
+$(BUILD)/ramdisk.gles.img: $(BUILD)/engine/GLEngine user/gles/engine/Info.plist tools/make-hfs-ramdisk.py
+	rm -rf $(BUILD)/engine/OpenGLES.framework
+	mkdir -p $(BUILD)/engine/OpenGLES.framework/GLEngine.bundle
+	cp user/gles/engine/Info.plist $(BUILD)/engine/OpenGLES.framework
+	cp $(BUILD)/engine/GLEngine $(BUILD)/engine/OpenGLES.framework/GLEngine.bundle
+	mkdir $(BUILD)/engine/OpenGLES.framework/GLRendererFloatPi.bundle
+	cp $(BUILD)/engine/GLRendererFloatPi $(BUILD)/engine/OpenGLES.framework/GLRendererFloatPi.bundle
+	python3 tools/make-hfs-ramdisk.py --folder $(BUILD)/engine/OpenGLES.framework --output $@
+
+$(BUILD)/ramdisk.eagl.img: $(BUILD)/iosrun $(BUILD)/eagltest $(BUILD)/ramdisk.gles.img
+	python3 tools/make-hfs-ramdisk.py --init $(BUILD)/iosrun --program $(BUILD)/eagltest --size-mb 1 --output $@.first
+	cat $@.first $(BUILD)/ramdisk.gles.img > $@
+
+$(BUILD)/piboot/ramdisk_blob_eagl.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.eagl.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.eagl.img"' -c $< -o $@
+
+$(BUILD)/piboot_eagl.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_eagl.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.eagl.img: $(BUILD)/piboot_eagl.elf
+	llvm-objcopy -O binary $< $@
+
+# For a card: iOS's kernel with the engine in it, since the system's volume has
+# no room. iOS sees it in the framework's folder; its partitions stay as they are.
+$(BUILD)/piboot/ramdisk_blob_gles.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.gles.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.gles.img"' -c $< -o $@
+
+$(BUILD)/piboot/main_gles.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EMBED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/System/Library/Frameworks/OpenGLES.framework"' -c $< -o $@
+
+$(BUILD)/piboot_gles.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_gles.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_gles.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.iosgl.img: $(BUILD)/piboot_gles.elf
+	llvm-objcopy -O binary $< $@
+
+# iOS from the card with one app from a directory, at most 50 MB, in place of
+# YouTube: make app-image APP=<some.app>. The app follows the image, which
+# tools/piload sends as one.
+$(BUILD)/piboot/main_app.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_APPENDED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/System/Library/Frameworks/OpenGLES.framework,/Applications/YouTube.app"' -c $< -o $@
+
+$(BUILD)/piboot_app.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_app.o $(BUILD)/piboot/kernel_blob_full.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+# An app that installs APP for good: user/gles/installer.
+install-image: $(BUILD)/gltest
+	@test -f "$(APP)/Info.plist" || { echo "APP=<some.app>, please"; exit 1; }
+	mkdir -p $(BUILD)/engine/Installer.app
+	test ! -e $(BUILD)/engine/Installer.app/payload || rm -r $(BUILD)/engine/Installer.app/payload
+	mkdir $(BUILD)/engine/Installer.app/payload
+	cp user/gles/installer/Info.plist $(BUILD)/engine/Installer.app
+	cp $(BUILD)/installer $(BUILD)/engine/Installer.app/YouTube
+	cp -R "$(APP)" $(BUILD)/engine/Installer.app/payload
+	find $(BUILD)/engine/Installer.app/payload -type f | wc -l > $(BUILD)/engine/Installer.app/count
+	du -sk --apparent-size $(BUILD)/engine/Installer.app/payload | cut -f1 > $(BUILD)/engine/Installer.app/size
+	basename "$(APP)" > $(BUILD)/engine/Installer.app/name
+	python3 -c 'import plistlib, sys, uuid; print(str(uuid.uuid5(uuid.NAMESPACE_URL, plistlib.load(open(sys.argv[1], "rb"))["CFBundleIdentifier"])).upper())' "$(APP)/Info.plist" > $(BUILD)/engine/Installer.app/home
+	$(MAKE) app-image APP=$(BUILD)/engine/Installer.app
+
+app-image: full
+	$(MAKE) $(BUILD)/piboot_app.elf $(BUILD)/ramdisk.gles.img
+	python3 tools/make-hfs-ramdisk.py --folder "$(APP)" --output $(BUILD)/ramdisk.app.img.app
+	cat $(BUILD)/ramdisk.gles.img $(BUILD)/ramdisk.app.img.app > $(BUILD)/ramdisk.app.img
+	llvm-objcopy -O binary $(BUILD)/piboot_app.elf $(BUILD)/piboot_app.bin
+	python3 tools/append-ramdisk.py $(BUILD)/piboot_app.elf $(BUILD)/piboot_app.bin $(BUILD)/ramdisk.app.img $(BUILD)/kernel.app.img
+
+# All of iOS from the card, with our engine and, in place of YouTube, which has
+# nothing to connect to any more, an app that draws: user/gles/cube.
+$(BUILD)/cube: $(BUILD)/gltest
+
+$(BUILD)/ramdisk.cube.img: Makefile $(BUILD)/cube user/gles/cube/Info.plist $(BUILD)/ramdisk.gles.img
+	rm -rf $(BUILD)/engine/YouTube.app
+	mkdir -p $(BUILD)/engine/YouTube.app
+	cp user/gles/cube/Info.plist $(BUILD)/engine/YouTube.app
+	cp $(BUILD)/cube $(BUILD)/engine/YouTube.app/YouTube
+	python3 tools/make-hfs-ramdisk.py --folder $(BUILD)/engine/YouTube.app --output $@.app
+	cat $(BUILD)/ramdisk.gles.img $@.app > $@
+
+$(BUILD)/piboot/ramdisk_blob_cube.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.cube.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.cube.img"' -c $< -o $@
+
+$(BUILD)/piboot/main_cube.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h Makefile
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DPIBOOT_EMBED_RAMDISK -DPIBOOT_EXTRA_ARGS='" $(IOS_ARGS) rdover=/System/Library/Frameworks/OpenGLES.framework,/Applications/YouTube.app"' -c $< -o $@
+
+$(BUILD)/piboot_cube.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_cube.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_cube.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.cube.img: $(BUILD)/piboot_cube.elf
+	llvm-objcopy -O binary $< $@
+
+$(BUILD)/piboot/ramdisk_blob_gl.o: boot/piboot/ramdisk_blob.S $(BUILD)/ramdisk.gl.img
+	@mkdir -p $(dir $@)
+	$(BCC) $(BCFLAGS) -DRAMDISK_FILE='"$(BUILD)/ramdisk.gl.img"' -c $< -o $@
+
+$(BUILD)/piboot_gl.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $(BUILD)/piboot/main_embed.o $(BUILD)/piboot/kernel_blob_full.o $(BUILD)/piboot/ramdisk_blob_gl.o boot/piboot/piboot.ld
+	ld.lld -T boot/piboot/piboot.ld -o $@ $(filter %.o,$^)
+
+$(BUILD)/kernel.gl.img: $(BUILD)/piboot_gl.elf
+	llvm-objcopy -O binary $< $@
+
 # Repairs a card made with wrong folder owners: user/fixowners.c.
 $(BUILD)/fixowners: user/fixowners.c
 	$(KCC) -arch armv6 -marm -static -ffreestanding -fno-builtin -fno-stack-protector \
-	    -Os -Wall -Wextra -c -o $@.o $<
+	    -Os -Wall -Wextra -I$(V3D) -c -o $@.o $<
 	$(KLD) -arch armv6 -static -e _start -o $@ $@.o
 
 $(BUILD)/ramdisk.repair.img: $(BUILD)/fixowners tools/make-hfs-ramdisk.py
@@ -254,11 +396,29 @@ $(BUILD)/kernel.repair.img: $(BUILD)/piboot_repair.elf
 ios-repair-image: full
 	$(MAKE) $(BUILD)/kernel.repair.img
 
+gltest-image: full $(BUILD)/gltest
+	$(MAKE) $(BUILD)/kernel.gl.img
+
+eagltest-image: full $(BUILD)/gltest
+	$(MAKE) $(BUILD)/kernel.eagl.img
+
+ios-gl-image: full $(BUILD)/gltest
+	$(MAKE) $(BUILD)/kernel.iosgl.img
+
+cube-image: full $(BUILD)/gltest
+	$(MAKE) $(BUILD)/kernel.cube.img
+
 systest-image: full
 	$(MAKE) $(BUILD)/kernel.sys.img
 
 test-syscalls: full $(BUILD)/ramdisk.sys.img
 	boot/qemu-syscalls.sh
+
+test-v3d-checks:
+	$(CURDIR)/boot/test-v3d-checks.sh
+
+test-pvrtc:
+	$(CURDIR)/boot/test-pvrtc.sh
 
 test-threads: full $(RAMDISK_IMG)
 	boot/qemu-threads.sh

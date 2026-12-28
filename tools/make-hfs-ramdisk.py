@@ -18,6 +18,7 @@ Everything is written in HFS+'s on-disk big-endian order.  The layout is:
 """
 
 import argparse
+import os
 import struct
 import sys
 import zlib
@@ -69,6 +70,7 @@ INIT_START = ALLOCATION_START + ALLOCATION_BLOCKS
 
 # Compressed files for user/systest.c, which knows the sizes and contents.
 FS_PACKED_FILE_ID = FS_FIRST_USER_CATALOG_ID + 3
+FS_PROGRAM_FILE_ID = FS_PACKED_FILE_ID  # instead of the packed ones
 KHFSPLUS_ATTR_KEY_MAX = 266
 UF_COMPRESSED = 0x20
 PACKED_BLOCK = 65536
@@ -304,14 +306,15 @@ def build_extents_btree():
     return header + bytes(BLOCK_SIZE)
 
 
-def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
+def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0,
+                        program=None, program_start=0):
     # Catalog records are sorted by (parentID, name).  The root's thread
     # record (parent 2, empty name) therefore sorts before the /dev folder
     # record (parent 2, "dev").
     root_folder = (catalog_key(FS_ROOT_PARENT_ID, volume_name) +
                    catalog_folder_record(FS_ROOT_FOLDER_ID, date,
                                          valence=(2 if init_size else 1) +
-                                         len(files)))
+                                         len(files) + bool(program)))
     root_thread = (catalog_key(FS_ROOT_FOLDER_ID, "") +
                    catalog_thread_record(KHFSPLUS_FOLDER_THREAD_RECORD,
                                          FS_ROOT_PARENT_ID, volume_name))
@@ -326,6 +329,11 @@ def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
                     packed_file_record(FS_PACKED_FILE_ID + i, date, fork,
                                        fork_start)]
         fork_start += blocks_for(len(fork))
+    if program:
+        records += [
+            catalog_key(FS_ROOT_FOLDER_ID, "program") +
+            catalog_file_record(FS_PROGRAM_FILE_ID, date, len(program),
+                                program_start, blocks_for(len(program)))]
     if init_size:
         records += [
             catalog_key(FS_ROOT_FOLDER_ID, "sbin") +
@@ -346,6 +354,11 @@ def build_catalog_btree(volume_name, date, init_size=0, files=(), fork_start=0):
         records += [catalog_key(FS_PACKED_FILE_ID + i, "") +
                     catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
                                           FS_ROOT_FOLDER_ID, name)]
+
+    if program:
+        records += [catalog_key(FS_PROGRAM_FILE_ID, "") +
+                    catalog_thread_record(KHFSPLUS_FILE_THREAD_RECORD,
+                                          FS_ROOT_FOLDER_ID, "program")]
 
     header = build_header_node(
         BLOCK_SIZE,
@@ -405,7 +418,7 @@ def build_volume_header(total_blocks, free_blocks, date, init_size=0,
                EXTENTS_BLOCKS, [(EXTENTS_START, EXTENTS_BLOCKS)])
     write_fork(vh, 272, CATALOG_BLOCKS * BLOCK_SIZE, BLOCK_SIZE,
                CATALOG_BLOCKS, [(CATALOG_START, CATALOG_BLOCKS)])
-    if file_count:
+    if attributes_start:
         write_fork(vh, 352, 2 * BLOCK_SIZE, BLOCK_SIZE, 2,
                    [(attributes_start, 2)])
     # Otherwise attributesFile stays all zero, as startupFile always does:
@@ -413,9 +426,11 @@ def build_volume_header(total_blocks, free_blocks, date, init_size=0,
     return bytes(vh)
 
 
-def build_image(volume_name, size_mb, init=b"", files=()):
+def build_image(volume_name, size_mb, init=b"", files=(), program=b""):
     if not volume_name or len(volume_name) > 27:
         raise ValueError("volume name must be 1-27 characters")
+    if files and program:
+        raise ValueError("packed files and a program don't go together")
     size = size_mb * 1024 * 1024
     if size < 8 * BLOCK_SIZE or size % BLOCK_SIZE:
         raise ValueError("volume size must be at least 8 blocks and a multiple of 4 KiB")
@@ -426,7 +441,9 @@ def build_image(volume_name, size_mb, init=b"", files=()):
             total_blocks - 1}
     attributes_start = INIT_START + blocks_for(len(init))
     fork_start = attributes_start + (2 if files else 0)
-    end = fork_start + sum(blocks_for(len(fork)) for _, _, fork in files)
+    program_start = fork_start + sum(blocks_for(len(fork))
+                                     for _, _, fork in files)
+    end = program_start + blocks_for(len(program))
     used |= set(range(INIT_START, end))
     if end > total_blocks - 2:
         raise ValueError("the files do not fit")
@@ -438,7 +455,9 @@ def build_image(volume_name, size_mb, init=b"", files=()):
 
     extents = build_extents_btree()
     catalog = build_catalog_btree(volume_name, date, len(init), files,
-                                  fork_start)
+                                  fork_start, program, program_start)
+    at = program_start * BLOCK_SIZE
+    image[at:at + len(program)] = program
     if files:
         tree = build_attributes_btree(files)
         at = attributes_start * BLOCK_SIZE
@@ -458,9 +477,98 @@ def build_image(volume_name, size_mb, init=b"", files=()):
           ALLOCATION_START * BLOCK_SIZE + BLOCK_SIZE] = bitmap
 
     vh = build_volume_header(total_blocks, free_blocks, date, len(init),
-                             len(files), attributes_start, end)
+                             len(files) + bool(program),
+                             attributes_start if files else 0, end)
     image[1024:1024 + 512] = vh
     image[size - 1024:size - 512] = vh
+    return bytes(image)
+
+
+def folder_image(volume_name, directory):
+    """A volume with what is in a directory, just large enough."""
+    date = hfs_time(datetime(2026, 1, 1, tzinfo=timezone.utc))
+    first = INIT_START
+    contents, records, counts = [], [], [0, 0]
+    ids = {directory: FS_ROOT_FOLDER_ID}
+
+    def add(parent, name, record, own_id, kind):
+        records.append(((parent, name.lower()),
+                        catalog_key(parent, name) + record))
+        records.append(((own_id, ""), catalog_key(own_id, "") +
+                        catalog_thread_record(kind, parent, name)))
+
+    next_id = FS_FIRST_USER_CATALOG_ID
+    for path, folders, files in os.walk(directory):
+        parent = ids[path]
+        up, name = ((FS_ROOT_PARENT_ID, volume_name) if path == directory else
+                    (ids[os.path.dirname(path)], os.path.basename(path)))
+        add(up, name, catalog_folder_record(parent, date,
+                                            len(folders) + len(files)),
+            parent, KHFSPLUS_FOLDER_THREAD_RECORD)
+        for name in folders:
+            ids[os.path.join(path, name)] = next_id
+            next_id += 1
+            counts[1] += 1
+        for name in files:
+            with open(os.path.join(path, name), "rb") as f:
+                data = f.read()
+            add(parent, name, catalog_file_record(
+                next_id, date, len(data), first, blocks_for(len(data))),
+                next_id, KHFSPLUS_FILE_THREAD_RECORD)
+            contents.append((first, data))
+            first += blocks_for(len(data))
+            next_id += 1
+            counts[0] += 1
+    records.sort(key=lambda r: r[0])
+    leaves, used = [[]], BLOCK_SIZE
+    for key, record in records:
+        used += len(record) + 3
+        if used > BLOCK_SIZE - 64:
+            leaves.append([])
+            used = len(record) + 3
+        leaves[-1].append(record)
+    leaves = leaves[1:]
+    count = len(leaves)                     # leaves are nodes 1 to count
+    nodes = []
+    for n, leaf in enumerate(leaves, 1):
+        node = bytearray(build_leaf_node(BLOCK_SIZE, leaf))
+        struct.pack_into(">II", node, 0, n + 1 if n < count else 0, n - 1)
+        nodes.append(bytes(node))
+    if count > 1:
+        keys = [leaf[0][:2 + struct.unpack(">H", leaf[0][:2])[0]]
+                for leaf in leaves]
+        index = bytearray(build_leaf_node(
+            BLOCK_SIZE, [k + struct.pack(">I", n)
+                         for n, k in enumerate(keys, 1)]))
+        struct.pack_into(">bB", index, 8, 0, 2)
+        nodes.append(bytes(index))
+    catalog = build_header_node(
+        BLOCK_SIZE, 1 if count == 1 else 2, len(nodes), len(records), 1, count,
+        KHFSPLUS_CATALOG_KEY_MAX, len(nodes) + 1, 0, 0, KHFSCASE_FOLDING,
+        KBF_BIG_KEYS_MASK | KBF_VARIABLE_INDEX_KEYS_MASK) + b"".join(nodes)
+    if len(nodes) + 1 > 200 * 8:
+        raise ValueError("too many files")
+    catalog_start, catalog_blocks = first, len(nodes) + 1
+    first += catalog_blocks
+
+    total = max(first + 1, 128)
+    if total > BLOCK_SIZE * 8:
+        raise ValueError("the files do not fit")
+    bitmap = bytearray(BLOCK_SIZE)
+    for block in list(range(first)) + [total - 1]:
+        bitmap[block // 8] |= 0x80 >> (block % 8)
+    vh = bytearray(build_volume_header(total, total - first - 1, date))
+    struct.pack_into(">II", vh, 32, *counts)
+    be32(vh, 52, first)
+    be32(vh, 64, next_id)
+    write_fork(vh, 272, len(catalog), BLOCK_SIZE, catalog_blocks,
+               [(catalog_start, catalog_blocks)])
+    image = bytearray(total * BLOCK_SIZE)
+    for at, data in [(EXTENTS_START, build_extents_btree()),
+                     (catalog_start, catalog),
+                     (ALLOCATION_START, bitmap)] + contents:
+        image[at * BLOCK_SIZE:at * BLOCK_SIZE + len(data)] = data
+    image[1024:1536] = image[-1024:-512] = vh
     return bytes(image)
 
 
@@ -473,16 +581,30 @@ def main():
     ap.add_argument("--volume-name", default="PiZXNU",
                     help="HFS+ volume name (default: PiZXNU)")
     ap.add_argument("--init", help="program to install as /sbin/launchd")
+    ap.add_argument("--program", help="file to install as /program")
+    ap.add_argument("--folder", help="copy all of this directory, and nothing "
+                    "else; the size is as needed")
     ap.add_argument("--packed", action="store_true",
                     help="add compressed files (/packed-a, -b and -c)")
     args = ap.parse_args()
 
+    if args.folder:
+        image = folder_image(args.volume_name, args.folder.rstrip("/"))
+        with open(args.output, "wb") as f:
+            f.write(image)
+        print(f"Wrote {args.output}: {len(image)} bytes, HFS+ volume "
+              f"{args.volume_name!r}")
+        return
     init = b""
     if args.init:
         with open(args.init, "rb") as f:
             init = f.read()
+    program = b""
+    if args.program:
+        with open(args.program, "rb") as f:
+            program = f.read()
     image = build_image(args.volume_name, args.size_mb, init,
-                        packed_files() if args.packed else ())
+                        packed_files() if args.packed else (), program)
     with open(args.output, "wb") as f:
         f.write(image)
 
