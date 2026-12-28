@@ -89,6 +89,20 @@ partition.
 This needs your own decrypted iOS 4.2.1 system image (HFSX). Neither it nor
 the card image may be added to this repository; `ios-files/` is ignored by Git.
 
+`tools/install-sd` does all of this section: it builds the tools if they are
+missing, then the kernel with the OpenGL ES engine, makes the card's image and
+writes it. Before it erases a card it shows which one and waits for the word
+`ERASE`; then Windows asks for permission, because only an administrator may
+write to a whole disk. It reads everything back afterwards. It takes only
+USB, SD and MMC disks of 1 to 300 GB that Windows doesn't run from. The card's
+image has 128 MB for apps and data.
+
+`tools/install-sd --update` changes only `kernel.img` on such a card, so apps
+and data stay; the kernel before it is kept as `kernel.old`. Outside
+Windows/WSL the script stops at the image, for another program to write.
+
+By hand it goes like this:
+
 ```
 make sdcard-ios
 python3 tools/make-ios-sd.py --system ios-files/img/5.hfsx \

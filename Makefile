@@ -205,13 +205,15 @@ $(BUILD)/piboot_ios.elf: $(filter-out $(BUILD)/piboot/main.c.o,$(PIBOOT_OBJS)) $
 $(BUILD)/kernel.ios.img: $(BUILD)/piboot_ios.elf
 	llvm-objcopy -O binary $< $@
 
-# The boot partition's files for that card.
-sdcard-ios: full $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
-	$(MAKE) $(BUILD)/kernel.ios.img
+# The boot partition's files for that card, with the OpenGL ES engine in the
+# kernel's image. tools/install-sd makes all of the card.
+sdcard-ios: full $(BUILD)/gltest $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt
+	rm -f $(BUILD)/piboot/main_gles.o	# it may be from other IOS_ARGS
+	$(MAKE) $(BUILD)/kernel.iosgl.img
 	rm -rf $(BUILD)/sdcard-ios && mkdir -p $(BUILD)/sdcard-ios
 	cp $(addprefix $(FW_CACHE)/,$(FW_FILES)) boot/config.txt boot/cmdline.txt \
 	   $(BUILD)/sdcard-ios/
-	cp $(BUILD)/kernel.ios.img $(BUILD)/sdcard-ios/kernel.img
+	cp $(BUILD)/kernel.iosgl.img $(BUILD)/sdcard-ios/kernel.img
 
 # PiBoot with USB diagnostics on the LED and a load window that stays open.
 $(BUILD)/piboot/main_usbdiag.o: boot/piboot/main.c boot/piboot/piboot.h $(XNU)/pexpert/pexpert/arm/bcm2835.h
