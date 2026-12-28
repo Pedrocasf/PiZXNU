@@ -94,8 +94,17 @@ missing, then the kernel with the OpenGL ES engine, makes the card's image and
 writes it. Before it erases a card it shows which one and waits for the word
 `ERASE`; then Windows asks for permission, because only an administrator may
 write to a whole disk. It reads everything back afterwards. It takes only
-USB, SD and MMC disks of 1 to 300 GB that Windows doesn't run from. The card's
-image has 128 MB for apps and data.
+USB, SD and MMC disks of 1 to 300 GB that Windows doesn't run from. The image
+has 128 MB for apps and data; after writing it, the script makes that
+partition fill the card.
+
+`tools/install-sd --grow` does only that last step, for a card made before the
+script did it. Nothing in the partition moves: HFS+ gets a longer map of its
+blocks, a new copy of its header at the end, and the new size. A copy of the
+partition as it was goes to `ios-files/card-data-<date>.img` first (the card's
+first 4 KB, then the partition). The header is written last, so that iOS can
+use the card at its old size if this is interrupted; running it again finishes
+the job.
 
 `tools/install-sd --update` changes only `kernel.img` on such a card, so apps
 and data stay; the kernel before it is kept as `kernel.old`. Outside
